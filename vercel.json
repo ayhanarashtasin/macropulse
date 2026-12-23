@@ -1,0 +1,12 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/sync-macro",
+      "schedule": "0 22 * * 1-5"
+    },
+    {
+      "path": "/api/cron/sync-eri",
+      "schedule": "0 6 * * 1-5"
+    }
+  ]
+}

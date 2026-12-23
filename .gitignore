@@ -1,0 +1,12 @@
+node_modules/
+.next/
+out/
+data/
+.vercel/
+.env
+.env.local
+*.db
+*.db-wal
+*.db-shm
+*.tsbuildinfo
+.DS_Store
