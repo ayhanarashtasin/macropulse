@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+:root {
+  --font-fira: "Fira Sans";
+  --font-fira-code: "Fira Code";
+}
+
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
