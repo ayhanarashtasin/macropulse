@@ -2,12 +2,15 @@ import type { AlertRule, SeriesMeta } from "@/lib/types";
 
 export const DEFAULT_SERIES_META: Array<Omit<SeriesMeta, "lastSyncedAt" | "latestObsDate" | "status" | "errorMessage">> = [
   { id: "DFII10", name: "10-Year US Real Yield (TIPS)", source: "FRED H.15", frequency: "daily", unit: "%" },
+  { id: "DGS10", name: "10-Year US Nominal Treasury Yield", source: "FRED H.15", frequency: "daily", unit: "%" },
   { id: "BAMLH0A0HYM2", name: "US High-Yield Credit Spread (OAS)", source: "FRED / ICE BofA", frequency: "daily", unit: "%" },
+  { id: "BAA10Y", name: "Moody's Baa Corporate Spread (10Y)", source: "FRED / Moody's", frequency: "daily", unit: "%" },
   { id: "CPIAUCSL", name: "US Headline CPI Index (SA)", source: "FRED / BLS", frequency: "monthly", unit: "index" },
   { id: "CPILFESL", name: "US Core CPI Index (SA)", source: "FRED / BLS", frequency: "monthly", unit: "index" },
   { id: "PCEPILFE", name: "US Core PCE Price Index", source: "FRED / BEA", frequency: "monthly", unit: "index" },
   { id: "T10YIE", name: "10-Year Breakeven Inflation", source: "FRED", frequency: "daily", unit: "%" },
   { id: "DFF", name: "Effective Federal Funds Rate", source: "FRED H.15", frequency: "daily", unit: "%" },
+  { id: "DFEDTAR", name: "Fed Funds Target Rate (pre-2008)", source: "FRED H.15", frequency: "daily", unit: "%" },
   { id: "DFEDTARU", name: "Fed Funds Target Upper Bound", source: "FRED H.15", frequency: "daily", unit: "%" },
   { id: "DFEDTARL", name: "Fed Funds Target Lower Bound", source: "FRED H.15", frequency: "daily", unit: "%" },
   { id: "M2SL", name: "US M2 Money Stock (SA)", source: "FRED H.6", frequency: "monthly", unit: "B USD" },

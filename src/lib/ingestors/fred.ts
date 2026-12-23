@@ -2,12 +2,15 @@ import { markSeriesError, upsertObservations } from "@/db/store";
 
 export const FRED_SERIES_IDS = [
   "DFII10",
+  "DGS10",
   "BAMLH0A0HYM2",
+  "BAA10Y",
   "CPIAUCSL",
   "CPILFESL",
   "PCEPILFE",
   "T10YIE",
   "DFF",
+  "DFEDTAR",
   "DFEDTARU",
   "DFEDTARL",
   "M2SL",
@@ -63,7 +66,7 @@ export function parseFredCsv(csvText: string): ParsedPoint[] {
 
 export async function fetchFredSeries(
   seriesId: string,
-  startDate = "2006-01-01",
+  startDate = "1997-01-01",
 ): Promise<ParsedPoint[]> {
   const apiKey = process.env.FRED_API_KEY?.trim();
 
@@ -97,7 +100,7 @@ export async function fetchFredSeries(
 }
 
 export async function syncAllFredSeries(
-  startDate = "2006-01-01",
+  startDate = "1997-01-01",
 ): Promise<{ totalRows: number; errors: Record<string, string> }> {
   let totalRows = 0;
   const errors: Record<string, string> = {};

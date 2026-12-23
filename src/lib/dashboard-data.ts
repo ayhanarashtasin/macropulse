@@ -28,7 +28,7 @@ import type {
 export type TimeRangeKey = "6M" | "1Y" | "3Y" | "5Y" | "10Y" | "MAX";
 
 export function cutoffDateForRange(range: TimeRangeKey): string {
-  if (range === "MAX") return "2006-01-01";
+  if (range === "MAX") return "1997-01-01";
   const d = new Date();
   const yearsMap: Record<Exclude<TimeRangeKey, "MAX">, number> = {
     "6M": 0.5,
@@ -53,7 +53,13 @@ export interface DashboardPayload {
   seriesMeta: SeriesMeta[];
   syncRuns: SyncRun[];
   charts: {
-    realYieldVsHy: Array<{ date: string; realYield10y: number | null; hySpreadBps: number | null }>;
+    realYieldVsHy: Array<{
+      date: string;
+      realYield10y: number | null;
+      estRealYield10y: number | null;
+      hySpreadBps: number | null;
+      baaSpreadBps: number | null;
+    }>;
     inflationVsFed: Array<{
       date: string;
       fedFunds: number | null;
@@ -90,7 +96,7 @@ export interface DashboardPayload {
   };
 }
 
-export async function getDashboardPayload(range: TimeRangeKey = "5Y"): Promise<DashboardPayload> {
+export async function getDashboardPayload(range: TimeRangeKey = "10Y"): Promise<DashboardPayload> {
   await ensureBootstrapped();
   const since = cutoffDateForRange(range);
 
@@ -103,12 +109,15 @@ export async function getDashboardPayload(range: TimeRangeKey = "5Y"): Promise<D
     seriesMeta,
     syncRuns,
     dfii10,
+    dgs10,
     hyOas,
+    baa10y,
     cpiIdx,
     coreCpiIdx,
     pceIdx,
     t10yie,
     dff,
+    dfedtar,
     tarU,
     tarL,
     eriObs,
@@ -124,12 +133,15 @@ export async function getDashboardPayload(range: TimeRangeKey = "5Y"): Promise<D
     getAllSeriesMeta(),
     getRecentSyncRuns(12),
     getObservations("DFII10", since),
+    getObservations("DGS10", since),
     getObservations("BAMLH0A0HYM2", since),
+    getObservations("BAA10Y", since),
     getObservations("CPIAUCSL"),
     getObservations("CPILFESL"),
     getObservations("PCEPILFE"),
     getObservations("T10YIE", since),
     getObservations("DFF", since),
+    getObservations("DFEDTAR", since),
     getObservations("DFEDTARU", since),
     getObservations("DFEDTARL", since),
     getObservations("ERI_US"),
@@ -138,17 +150,7 @@ export async function getDashboardPayload(range: TimeRangeKey = "5Y"): Promise<D
     getObservations("GLOBAL_REAL_M2_CONST_FX"),
   ]);
 
-  // Chart 1: 10Y Real Yield + HY Credit Spread (aligned daily)
-  const ryMap = new Map(dfii10.map((p) => [p.obsDate, p.value]));
-  const hyMap = new Map(hyOas.map((p) => [p.obsDate, Math.round(p.value * 100)]));
-  const c1Dates = Array.from(new Set([...ryMap.keys(), ...hyMap.keys()])).sort();
-  const realYieldVsHy = c1Dates.map((date) => ({
-    date,
-    realYield10y: ryMap.has(date) ? Number(ryMap.get(date)!.toFixed(2)) : null,
-    hySpreadBps: hyMap.get(date) ?? null,
-  }));
-
-  // Chart 2: Inflation vs Fed Rates (monthly aligned + latest daily anchor so lines always reach today)
+  // Inflation YoY series needed by both Chart 1 (pre-2003 implied real yield) and Chart 2
   const cpiYoY = computeYoYFromIndex(cpiIdx);
   const coreCpiYoY = computeYoYFromIndex(coreCpiIdx);
   const corePceYoY = computeYoYFromIndex(pceIdx);
@@ -163,10 +165,42 @@ export async function getDashboardPayload(range: TimeRangeKey = "5Y"): Promise<D
     return m;
   };
 
+  const cpiM = monthAvg(cpiYoY);
+
+  // Chart 1: 10Y Real Yield + HY OAS + pre-2003 DGS10-CPI implied real yield + Moody's Baa spread (1997+)
+  // Downsample to weekly points on MAX so 30 years of daily data stays fast and crisp on mobile canvas.
+  const ryMap = new Map(dfii10.map((p) => [p.obsDate, p.value]));
+  const dgsMap = new Map(dgs10.map((p) => [p.obsDate, p.value]));
+  const hyMap = new Map(hyOas.map((p) => [p.obsDate, Math.round(p.value * 100)]));
+  const baaMap = new Map(baa10y.map((p) => [p.obsDate, Math.round(p.value * 100)]));
+  const rawC1Dates = Array.from(new Set([...ryMap.keys(), ...dgsMap.keys(), ...hyMap.keys(), ...baaMap.keys()])).sort();
+  const c1Dates =
+    range === "MAX"
+      ? rawC1Dates.filter((d, i) => i === rawC1Dates.length - 1 || i % 5 === 0)
+      : rawC1Dates;
+
+  const realYieldVsHy = c1Dates.map((date) => {
+    const exactRy = ryMap.has(date) ? Number(ryMap.get(date)!.toFixed(2)) : null;
+    let estRy: number | null = null;
+    if (exactRy == null && date < "2003-01-02") {
+      const nom = dgsMap.get(date);
+      const cpi = cpiM.get(date.slice(0, 7));
+      if (nom != null && cpi != null) estRy = Number((nom - cpi).toFixed(2));
+    }
+    return {
+      date,
+      realYield10y: exactRy,
+      estRealYield10y: estRy,
+      hySpreadBps: hyMap.get(date) ?? null,
+      baaSpreadBps: baaMap.get(date) ?? null,
+    };
+  });
+
+  // Chart 2: Inflation vs Fed Rates (monthly aligned; splice DFEDTAR pre-2008 onto DFEDTARU)
   const ffM = monthAvg(dff);
+  const tarOldM = monthAvg(dfedtar);
   const tarUM = monthAvg(tarU);
   const tarLM = monthAvg(tarL);
-  const cpiM = monthAvg(cpiYoY);
   const coreCpiM = monthAvg(coreCpiYoY);
   const pceM = monthAvg(corePceYoY);
   const t10M = monthAvg(t10yie);
@@ -180,8 +214,16 @@ export async function getDashboardPayload(range: TimeRangeKey = "5Y"): Promise<D
   const inflationVsFed = allYms.map((ym) => ({
     date: `${ym}-01`,
     fedFunds: ffM.has(ym) ? Number(ffM.get(ym)!.toFixed(2)) : null,
-    fedTargetUpper: tarUM.has(ym) ? Number(tarUM.get(ym)!.toFixed(2)) : null,
-    fedTargetLower: tarLM.has(ym) ? Number(tarLM.get(ym)!.toFixed(2)) : null,
+    fedTargetUpper: tarUM.has(ym)
+      ? Number(tarUM.get(ym)!.toFixed(2))
+      : tarOldM.has(ym)
+        ? Number(tarOldM.get(ym)!.toFixed(2))
+        : null,
+    fedTargetLower: tarLM.has(ym)
+      ? Number(tarLM.get(ym)!.toFixed(2))
+      : tarOldM.has(ym)
+        ? Number(tarOldM.get(ym)!.toFixed(2))
+        : null,
     cpiYoY: cpiM.has(ym) ? Number(cpiM.get(ym)!.toFixed(2)) : null,
     coreCpiYoY: coreCpiM.has(ym) ? Number(coreCpiM.get(ym)!.toFixed(2)) : null,
     corePceYoY: pceM.has(ym) ? Number(pceM.get(ym)!.toFixed(2)) : null,

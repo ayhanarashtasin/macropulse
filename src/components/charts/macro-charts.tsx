@@ -231,12 +231,86 @@ export function RealYieldHyChart({
   expanded?: boolean;
 }) {
   const [showStressBand, setShowStressBand] = useState(true);
+  const [showBaaSpread, setShowBaaSpread] = useState(true);
   const { compact, handleWidth } = useCompactChartWidth();
   const t = CHART_THEMES[theme];
   const latest = data[data.length - 1];
+  const hasPre2003 = useMemo(() => data.some((d) => d.estRealYield10y != null), [data]);
+  const hasPre2023 = useMemo(() => data.some((d) => d.date < "2023-12-01" && d.baaSpreadBps != null), [data]);
 
-  const option = useMemo<echarts.EChartsOption>(
-    () => ({
+  const option = useMemo<echarts.EChartsOption>(() => {
+    const series: echarts.SeriesOption[] = [
+      {
+        name: "10Y real yield",
+        type: "line",
+        yAxisIndex: 0,
+        data: data.map((d) => d.realYield10y),
+        showSymbol: false,
+        connectNulls: true,
+        lineStyle: { width: 2, color: t.blue },
+        itemStyle: { color: t.blue },
+        tooltip: { valueFormatter: (v) => (typeof v === "number" ? `${v.toFixed(2)}%` : "—") },
+        markLine: showStressBand
+          ? {
+              silent: true,
+              symbol: "none",
+              lineStyle: { color: t.blue, type: "dashed", width: 1, opacity: 0.7 },
+              label: refLabel(t, compact ? "2.25% watch" : "Yield watch 2.25%", t.blue, "insideStartBottom"),
+              data: [{ yAxis: 2.25 }],
+            }
+          : undefined,
+      },
+    ];
+
+    if (hasPre2003) {
+      series.push({
+        name: compact ? "Est. pre-2003" : "Est. real yield (pre-2003)",
+        type: "line",
+        yAxisIndex: 0,
+        data: data.map((d) => d.estRealYield10y),
+        showSymbol: false,
+        connectNulls: false,
+        lineStyle: { width: 1.6, color: t.blue, type: "dashed", opacity: 0.8 },
+        itemStyle: { color: t.blue },
+        tooltip: { valueFormatter: (v) => (typeof v === "number" ? `${v.toFixed(2)}% (DGS10 − CPI)` : "—") },
+      });
+    }
+
+    series.push({
+      name: compact ? "HY OAS" : "High-yield credit spread",
+      type: "line",
+      yAxisIndex: 1,
+      data: data.map((d) => d.hySpreadBps),
+      showSymbol: false,
+      connectNulls: true,
+      lineStyle: { width: 2, color: t.orange },
+      itemStyle: { color: t.orange },
+      tooltip: { valueFormatter: (v) => (typeof v === "number" ? `${v} bps` : "—") },
+      markArea: showStressBand
+        ? {
+            silent: true,
+            itemStyle: { color: t.stress },
+            label: { color: t.neg, fontSize: 11, position: "insideTopLeft" },
+            data: [[{ name: compact ? "Stress >500 bps" : "Credit stress, spread over 500 bps", yAxis: 500 }, { yAxis: 2200 }]],
+          }
+        : undefined,
+    });
+
+    if (showBaaSpread && hasPre2023) {
+      series.push({
+        name: compact ? "Baa (1997+)" : "Moody's Baa spread (1997+)",
+        type: "line",
+        yAxisIndex: 1,
+        data: data.map((d) => d.baaSpreadBps),
+        showSymbol: false,
+        connectNulls: true,
+        lineStyle: { width: 1.5, color: t.violet, opacity: 0.88 },
+        itemStyle: { color: t.violet },
+        tooltip: { valueFormatter: (v) => (typeof v === "number" ? `${v} bps (IG/Baa)` : "—") },
+      });
+    }
+
+    return {
       animationDuration: 300,
       grid: { left: compact ? 40 : 46, right: compact ? 40 : 46, top: 58, bottom: 52 },
       tooltip: tooltipBase(t),
@@ -261,50 +335,9 @@ export function RealYieldHyChart({
           max: (v) => Math.max(600, Math.ceil((v.max + 40) / 50) * 50),
         },
       ],
-      series: [
-        {
-          name: "10Y real yield",
-          type: "line",
-          yAxisIndex: 0,
-          data: data.map((d) => d.realYield10y),
-          showSymbol: false,
-          connectNulls: true,
-          lineStyle: { width: 2, color: t.blue },
-          itemStyle: { color: t.blue },
-          tooltip: { valueFormatter: (v) => (typeof v === "number" ? `${v.toFixed(2)}%` : "—") },
-          markLine: showStressBand
-            ? {
-                silent: true,
-                symbol: "none",
-                lineStyle: { color: t.blue, type: "dashed", width: 1, opacity: 0.7 },
-                label: refLabel(t, compact ? "2.25% watch" : "Yield watch 2.25%", t.blue, "insideStartBottom"),
-                data: [{ yAxis: 2.25 }],
-              }
-            : undefined,
-        },
-        {
-          name: compact ? "HY spread" : "High-yield credit spread",
-          type: "line",
-          yAxisIndex: 1,
-          data: data.map((d) => d.hySpreadBps),
-          showSymbol: false,
-          connectNulls: true,
-          lineStyle: { width: 2, color: t.orange },
-          itemStyle: { color: t.orange },
-          tooltip: { valueFormatter: (v) => (typeof v === "number" ? `${v} bps` : "—") },
-          markArea: showStressBand
-            ? {
-                silent: true,
-                itemStyle: { color: t.stress },
-                label: { color: t.neg, fontSize: 11, position: "insideTopLeft" },
-                data: [[{ name: compact ? "Stress >500 bps" : "Credit stress, spread over 500 bps", yAxis: 500 }, { yAxis: 2200 }]],
-              }
-            : undefined,
-        },
-      ],
-    }),
-    [compact, data, showStressBand, t],
-  );
+      series,
+    };
+  }, [compact, data, hasPre2003, hasPre2023, showBaaSpread, showStressBand, t]);
 
   const yieldText = latest?.realYield10y != null ? `${latest.realYield10y.toFixed(2)}%` : "—";
   const spreadText = latest?.hySpreadBps != null ? `${latest.hySpreadBps} bps` : "—";
@@ -319,11 +352,24 @@ export function RealYieldHyChart({
         { label: "HY spread", value: spreadText },
       ]}
       controls={
-        <ToggleButton pressed={showStressBand} onToggle={() => setShowStressBand((v) => !v)}>
-          Stress levels
-        </ToggleButton>
+        <>
+          <ToggleButton pressed={showStressBand} onToggle={() => setShowStressBand((v) => !v)}>
+            Stress levels
+          </ToggleButton>
+          {hasPre2023 && (
+            <ToggleButton pressed={showBaaSpread} onToggle={() => setShowBaaSpread((v) => !v)}>
+              Baa spread (1997+)
+            </ToggleButton>
+          )}
+        </>
       }
-      source="FRED DFII10 (H.15), BAMLH0A0HYM2 (ICE BofA)"
+      source={
+        hasPre2003
+          ? "FRED DFII10 (2003+), DGS10−CPI est. (pre-2003), BAMLH0A0HYM2 (3Y), BAA10Y (1997+)"
+          : showBaaSpread && hasPre2023
+            ? "FRED DFII10, BAMLH0A0HYM2 (ICE BofA 3Y), BAA10Y (Moody's)"
+            : "FRED DFII10 (H.15), BAMLH0A0HYM2 (ICE BofA)"
+      }
       asOf={latest?.date ?? null}
       isEmpty={data.length === 0}
     >
@@ -331,7 +377,7 @@ export function RealYieldHyChart({
         option={option}
         onWidthChange={handleWidth}
         heightClassName={expanded ? "h-[300px] sm:h-[400px]" : "h-[270px] sm:h-[320px]"}
-        label={`Line chart of the 10-year real yield and high-yield credit spread. Latest: ${yieldText} real yield, ${spreadText} spread.`}
+        label={`Line chart of the 10-year real yield and credit spreads. Latest: ${yieldText} real yield, ${spreadText} HY spread.`}
       />
     </ChartCard>
   );

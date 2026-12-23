@@ -1,5 +1,5 @@
 import { markSeriesError, upsertObservations } from "@/db/store";
-import type { ParsedPoint } from "@/lib/ingestors/fred";
+import { fetchFredSeries, type ParsedPoint } from "@/lib/ingestors/fred";
 
 const MONTH_ABBR: Record<string, string> = {
   jan: "01",
@@ -17,11 +17,11 @@ const MONTH_ABBR: Record<string, string> = {
 };
 
 // Eurozone M2 (Seasonally adjusted, Millions EUR) via official ECB Data Portal
-export async function fetchEcbM2(startPeriod = "2006-01"): Promise<ParsedPoint[]> {
+export async function fetchEcbM2(startPeriod = "1997-01"): Promise<ParsedPoint[]> {
   const url = `https://data-api.ecb.europa.eu/service/data/BSI/M.U2.Y.V.M20.X.1.U2.2300.Z01.E?format=csvdata&startPeriod=${startPeriod}`;
   const res = await fetch(url, {
     headers: { "User-Agent": "MacroPulse/1.0" },
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(30000),
   });
   if (!res.ok) throw new Error(`ECB HTTP ${res.status}`);
   const lines = (await res.text()).trim().split(/\r?\n/);
@@ -48,8 +48,20 @@ export async function fetchEcbM2(startPeriod = "2006-01"): Promise<ParsedPoint[]
   return pts;
 }
 
-// China M2 (100 Million CNY) via ChinaData PBOC mirror
-export async function fetchChinaM2(startYm = "2006-01"): Promise<ParsedPoint[]> {
+// China M2 (100 Million CNY): splice archived FRED MYAGM2CNM189N (1998-12 to 2005-11, single CNY / 1e8) onto live PBOC mirror
+export async function fetchChinaM2(startYm = "1997-01"): Promise<ParsedPoint[]> {
+  const byYm = new Map<string, number>();
+
+  try {
+    const legacy = await fetchFredSeries("MYAGM2CNM189N", `${startYm}-01`);
+    for (const p of legacy) {
+      const ym = p.obsDate.slice(0, 7);
+      if (ym >= startYm) byYm.set(ym, Number((p.value / 1e8).toFixed(2)));
+    }
+  } catch {
+    // Proceed with live feed alone if historical archive is unreachable
+  }
+
   const url = "https://chinadata.live/api/v2/data/china-m2-money-supply";
   const res = await fetch(url, {
     headers: { "User-Agent": "MacroPulse/1.0", Accept: "application/json" },
@@ -63,19 +75,22 @@ export async function fetchChinaM2(startYm = "2006-01"): Promise<ParsedPoint[]> 
   const rows = json?.data?.data;
   if (!Array.isArray(rows)) throw new Error("ChinaData unexpected JSON shape");
 
-  const pts: ParsedPoint[] = [];
+  // Live PBOC series overwrites any overlapping month with authoritative updated values
   for (const row of rows) {
     const ym = String(row.date ?? "").trim().slice(0, 7);
     const value = Number(row.value);
     if (Number.isFinite(value) && /^\d{4}-\d{2}$/.test(ym) && ym >= startYm) {
-      pts.push({ obsDate: `${ym}-01`, value });
+      byYm.set(ym, value);
     }
   }
-  return pts;
+
+  return [...byYm.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([ym, value]) => ({ obsDate: `${ym}-01`, value }));
 }
 
 // Japan M2 Average Amounts Outstanding (100 Million JPY) via official BOJ Time-Series REST API
-export async function fetchJapanM2(startDate = "200601"): Promise<ParsedPoint[]> {
+export async function fetchJapanM2(startDate = "199701"): Promise<ParsedPoint[]> {
   const url = `https://www.stat-search.boj.or.jp/api/v1/getDataCode?format=json&lang=en&db=MD02&code=MAM1NAM2M2MO&startDate=${startDate}`;
   const res = await fetch(url, {
     headers: { "User-Agent": "MacroPulse/1.0", Accept: "application/json" },
@@ -116,7 +131,7 @@ export async function fetchJapanM2(startDate = "200601"): Promise<ParsedPoint[]>
 }
 
 // UK M4 Monthly Broad Money Stock (Millions GBP) via official Bank of England IADB CSV API
-export async function fetchUkM4(dateFrom = "01/Jan/2006"): Promise<ParsedPoint[]> {
+export async function fetchUkM4(dateFrom = "01/Jan/1997"): Promise<ParsedPoint[]> {
   const url = `https://www.bankofengland.co.uk/boeapps/iadb/fromshowcolumns.asp?csv.x=yes&Datefrom=${encodeURIComponent(dateFrom)}&Dateto=now&SeriesCodes=LPMAUYN&CSVF=TN&UsingCodes=Y`;
   const res = await fetch(url, {
     headers: { "User-Agent": "Mozilla/5.0 MacroPulse/1.0" },
@@ -149,10 +164,10 @@ export async function syncCentralBankM2(): Promise<{
   const errors: Record<string, string> = {};
 
   const jobs: Array<{ id: string; fetcher: () => Promise<ParsedPoint[]> }> = [
-    { id: "ECB_M2", fetcher: () => fetchEcbM2("2006-01") },
-    { id: "CN_M2", fetcher: () => fetchChinaM2("2006-01") },
-    { id: "JP_M2", fetcher: () => fetchJapanM2("200601") },
-    { id: "UK_M4", fetcher: () => fetchUkM4("01/Jan/2006") },
+    { id: "ECB_M2", fetcher: () => fetchEcbM2("1997-01") },
+    { id: "CN_M2", fetcher: () => fetchChinaM2("1997-01") },
+    { id: "JP_M2", fetcher: () => fetchJapanM2("199701") },
+    { id: "UK_M4", fetcher: () => fetchUkM4("01/Jan/1997") },
   ];
 
   await Promise.all(

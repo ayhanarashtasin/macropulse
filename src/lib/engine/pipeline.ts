@@ -294,7 +294,7 @@ export function runFullMacroSync(): Promise<MacroSyncResult> {
 async function performFullMacroSync(): Promise<MacroSyncResult> {
   const startedAt = new Date().toISOString();
   const [fredRes, cbRes, eriRes] = await Promise.all([
-    syncAllFredSeries("2006-01-01"),
+    syncAllFredSeries("1997-01-01"),
     syncCentralBankM2(),
     syncEriBreadth(),
   ]);
