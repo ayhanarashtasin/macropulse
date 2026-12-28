@@ -29,7 +29,18 @@ interface SqliteDatabase {
   prepare: (sql: string) => SqliteStatement;
 }
 
-const PG_SCHEMA_SQL = `
+const ERI_REQUESTS_SQL = `
+CREATE TABLE IF NOT EXISTS eri_collection_requests (
+  day TEXT PRIMARY KEY,
+  requested_at TEXT NOT NULL,
+  status TEXT NOT NULL,
+  lease_id TEXT,
+  lease_until TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0
+);
+`;
+
+const PG_SCHEMA_SQL = ERI_REQUESTS_SQL + `
 CREATE TABLE IF NOT EXISTS series_meta (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -106,7 +117,7 @@ CREATE TABLE IF NOT EXISTS sync_runs (
 );
 `;
 
-const SQLITE_SCHEMA_SQL = `
+const SQLITE_SCHEMA_SQL = ERI_REQUESTS_SQL + `
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS series_meta (
@@ -300,6 +311,58 @@ export async function ensureDbReady(): Promise<void> {
     })();
   }
   await globalDb.__macropulseInit;
+}
+
+// Both databases support UPDATE ... RETURNING. Compare UTC ISO strings on the server's clock.
+async function eriRequest(sql: string, values: string[]) {
+  await ensureDbReady();
+  if (isPostgres()) {
+    let index = 0;
+    return (await getPgPool().query(sql.replace(/\?/g, () => "$" + ++index), values)).rows[0];
+  }
+  return getSqlite().prepare(sql).get(...values);
+}
+
+/** Only the existing protected cron can request a scan. Repeat triggers coalesce by day. */
+export async function queueEriCollection(now = new Date()) {
+  const day = now.toISOString().slice(0, 10);
+  const inserted = await eriRequest(
+    `INSERT INTO eri_collection_requests (day, requested_at, status) VALUES (?, ?, 'queued')
+     ON CONFLICT (day) DO UPDATE SET status = 'queued', requested_at = excluded.requested_at,
+       lease_id = NULL, lease_until = NULL, attempts = 0
+     WHERE eri_collection_requests.status = 'failed'
+     RETURNING day`, [day, now.toISOString()]);
+  return { day, queued: Boolean(inserted) };
+}
+
+/** Reclaim interrupted requests, but never start a scan just because a worker is online. */
+export async function claimEriCollection(leaseId: string, now = new Date()) {
+  const iso = now.toISOString();
+  const day = iso.slice(0, 10);
+  const until = new Date(now.getTime() + 15 * 60_000).toISOString();
+  const row = await eriRequest(
+    `UPDATE eri_collection_requests
+     SET status = 'running', lease_id = ?, lease_until = ?, attempts = attempts + 1
+     WHERE day = ? AND (status = 'queued' OR
+       (status IN ('running', 'saving') AND lease_until < ? AND attempts < 3))
+     RETURNING day`, [leaseId, until, day, iso]);
+  return row ? { day, leaseId } : null;
+}
+
+export async function beginEriSave(leaseId: string, now = new Date()): Promise<string | null> {
+  const iso = now.toISOString();
+  const row = await eriRequest(
+    `UPDATE eri_collection_requests SET status = 'saving', lease_until = ?
+     WHERE day = ? AND status = 'running' AND lease_id = ? AND lease_until >= ?
+     RETURNING requested_at`,
+    [new Date(now.getTime() + 3 * 60_000).toISOString(), iso.slice(0, 10), leaseId, iso]);
+  return row ? String(row.requested_at) : null;
+}
+
+export async function finishEriCollection(leaseId: string, status: "done" | "failed") {
+  await eriRequest(
+    `UPDATE eri_collection_requests SET status = ?, lease_until = NULL, lease_id = NULL
+     WHERE status = 'saving' AND lease_id = ? RETURNING day`, [status, leaseId]);
 }
 
 export async function upsertObservations(

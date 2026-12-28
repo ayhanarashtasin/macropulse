@@ -82,7 +82,7 @@ export interface DashboardPayload {
       importedCount: number;
       latestMeta: {
         revisionRatioEri?: number;
-        collection?: "local";
+        collection?: "local" | "vps";
         basketSize?: number;
         universeSize?: number;
         upCompanies?: number;

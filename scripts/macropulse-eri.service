@@ -1,0 +1,34 @@
+[Unit]
+Description=MacroPulse earnings collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/macropulse-eri
+EnvironmentFile=/etc/macropulse-eri/site
+LoadCredential=collector:/etc/macropulse-eri/collector
+ExecStart=/usr/bin/node /opt/macropulse-eri/collector.cjs
+Restart=on-failure
+RestartSec=60
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+MemoryMax=256M
+CPUQuota=25%
+TasksMax=48
+
+[Install]
+WantedBy=multi-user.target

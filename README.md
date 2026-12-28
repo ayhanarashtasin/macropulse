@@ -45,11 +45,23 @@ The scan checks Nasdaq's analyst forecasts for 500 companies in 11 sectors. The 
 
 For each company the scan sums upward and downward estimate changes over four weeks across up to two annual forecasts, using quarterly forecasts if annual rows are absent. The larger count determines the direction. Equal counts are flat. Missing counts are excluded. Net breadth is (companies up − companies down) / covered companies. Expand **Companies by sector** for the tickers in each group. The old 44-company sample is excluded from both the score and the chart.
 
-It runs once per weekday: from the built-in timer on a normal server, or from the `sync-eri` cron on Vercel. To run it now, use `curl -X POST http://localhost:3000/api/cron/sync-eri`. Nasdaq does not document this feed, so it can change or refuse a server without notice. If that happens, the chart keeps the last good reading and **Data feeds** shows the error.
+The existing `sync-eri` job requests a scan once per weekday on Vercel. A standalone dashboard uses the built-in timer. The feed can change or refuse access. Use it only with permission. A failed scan preserves the last good reading and reports the failure in **Data feeds**.
+
+### VPS earnings collector
+
+Production keeps the website, database access, scoring and AI on Vercel. The VPS runs only the collector. It uses outbound HTTPS and needs no inbound web port, database connection string, AI key, admin key or Vercel token.
+
+1. Build the standalone collector with `npm run build:collector`. Install `out/eri-collector.cjs` as `/opt/macropulse-eri/collector.cjs` and `scripts/macropulse-eri.service` as `/etc/systemd/system/macropulse-eri.service`. The unit uses `/usr/bin/node` and a temporary, unprivileged system account.
+2. Keep `/etc/macropulse-eri/` private to root (0700). Its `site` file contains `MACROPULSE_ORIGIN=https://your-production-host`. Its `collector` file contains a dedicated random 32-byte value encoded as hex. Protect both files with mode 0600. Keep this credential out of Git, URLs, command arguments and logs.
+3. Set the same value as the sensitive, production-only `ERI_COLLECTOR_SECRET` and keep a separate `CRON_SECRET`. Redeploy the website. Reload systemd and enable the service. The worker checks for requested scans every 15 minutes. It never chooses a scan date or starts a new scan on its own.
+4. The existing Vercel job queues one request per UTC day. The worker has a 15-minute lease to complete the scan. Vercel verifies the date, company list, counts and sector coverage, computes breadth, stores the reading and refreshes the score. A new verified scan can replace a same-day local fallback. Completed dates cannot be queued again. An interrupted lease can be reclaimed twice. A provider refusal stops collection and requires a new authorized request.
+5. Inspect `systemctl status macropulse-eri` and `journalctl -u macropulse-eri` alongside **Data feeds → Recent sync runs**. A successful delivery is labeled **VPS scan** in **Earnings revisions**. For a manual run use the existing protected Vercel job. Allow time for the worker to pick up the request plus about four minutes for the scan.
+
+To return to in-process collection, stop and disable the collector, remove `ERI_COLLECTOR_SECRET` from production and redeploy. Saved readings are retained.
 
 ### Recover a missing sector scan
 
-When the hosted feed fails, the last accepted readings stay visible. The scanner stops on a refusal or once 26 missing results make 95% coverage impossible.
+The following one-off recovery applies to **in-process mode** with `ERI_COLLECTOR_SECRET` unset. The scanner stops on a refusal or once 26 missing results make 95% coverage impossible.
 
 1. On a machine with permitted Nasdaq access, run `npm run prepare:eri`. It writes `data/eri-scan-YYYY-MM-DD.txt` only after the same roster and coverage checks used by the dashboard. Keep this file out of Git.
 2. For one deployment, provide the single line from that file as the server-only environment variable `ERI_VERIFIED_SCAN`. Use the sensitive setting in Vercel and deploy.

@@ -98,3 +98,12 @@ export const syncRuns = pgTable("sync_runs", {
   startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
   finishedAt: timestamp("finished_at", { withTimezone: true }).notNull(),
 });
+
+export const eriCollectionRequests = pgTable("eri_collection_requests", {
+  day: text("day").primaryKey(),
+  requestedAt: text("requested_at").notNull(),
+  status: text("status").notNull(),
+  leaseId: text("lease_id"),
+  leaseUntil: text("lease_until"),
+  attempts: integer("attempts").notNull().default(0),
+});

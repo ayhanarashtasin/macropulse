@@ -1,8 +1,10 @@
 import { gunzipSync } from "node:zlib";
 import { getObservations, markSeriesError, upsertObservations } from "@/db/store";
-import { BUNDLED_SP500_DATE, bundledSp500Companies, GICS_SECTORS, loadSp500Companies, type Sp500Company } from "@/lib/ingestors/sp500";
+import { BUNDLED_SP500_DATE, bundledSp500Companies, loadSp500Companies, type Sp500Company } from "@/lib/ingestors/sp500";
+import { findCoverageProblem, isCount, MIN_COVERAGE, scanRevisions, type CompanyRevisionRow } from "./eri-scan";
 import type { Observation } from "@/lib/types";
 
+export { FeedRefusedError, findCoverageProblem, parseNasdaqRevisions, scanRevisions, type CompanyRevisionRow } from "./eri-scan";
 export { parseOfficialEriCsv } from "@/lib/eri-history";
 
 export interface SectorBreadth {
@@ -33,20 +35,6 @@ export interface EriScanResult {
   totalDownRevs: number;
   sectors: SectorBreadth[];
   source: string;
-}
-
-// Nasdaq's public endpoint blocks fast callers, so a scan sends one request every half second (about 4 minutes)
-const REQUEST_GAP_MS = 500;
-
-// Share of companies that must answer, overall and in each sector, before a scan is saved
-const MIN_COVERAGE = 0.95;
-const MIN_SECTOR_COVERAGE = 0.8;
-
-export interface CompanyRevisionRow {
-  symbol: string;
-  sector: string;
-  up4w: number;
-  down4w: number;
 }
 
 export function computeEriFromRevisions(
@@ -127,151 +115,7 @@ export function computeEriFromRevisions(
   };
 }
 
-interface NasdaqForecastRow {
-  up?: unknown;
-  down?: unknown;
-  noOfEstimates?: unknown;
-}
-
-interface NasdaqForecast {
-  rows?: NasdaqForecastRow[] | null;
-  headers?: { up?: string; down?: string };
-}
-
-export class FeedRefusedError extends Error {}
-class ForecastResponseError extends Error {}
-class DatedScanError extends Error {}
-
-// Diagnostics are visible in Data feeds. Never expose response bodies, URLs or platform secrets.
-function networkFailure(err: unknown) {
-  if (!(err instanceof Error)) return "network error";
-  if (err.name === "TimeoutError") return "timeout";
-  const cause = err.cause ?? err;
-  const code = (cause as { code?: unknown })?.code;
-  return typeof code === "string" && /^(?:E[A-Z_]+|UND_ERR_[A-Z_]+)$/.test(code) && code.length <= 36
-    ? `network error (${code})` : "network error";
-}
-
-type Revisions = { up4w: number; down4w: number };
-
-function asCount(value: unknown): number | null {
-  if (typeof value === "string" && /^\d+$/.test(value.trim())) value = Number(value);
-  return isCount(value) ? value : null;
-}
-
-function isCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-/** A missing count cannot be distinguished from an upgrade or a downgrade. Never count it as a zero. */
-export function parseNasdaqRevisions(data?: {
-  yearlyForecast?: NasdaqForecast | null;
-  quarterlyForecast?: NasdaqForecast | null;
-} | null): Revisions | null {
-  const report = data?.yearlyForecast?.rows?.length ? data.yearlyForecast : data?.quarterlyForecast;
-  if (!Array.isArray(report?.rows) || !report.rows.length) return null;
-  if (report.headers && ![report.headers.up, report.headers.down].every((h) => /\b4\s*weeks?\b/i.test(h ?? ""))) return null;
-  let up4w = 0;
-  let down4w = 0;
-  for (const row of report.rows.slice(0, 2)) {
-    const up = asCount(row?.up);
-    const down = asCount(row?.down);
-    if (up == null || down == null || ("noOfEstimates" in row && !asCount(row.noOfEstimates))) return null;
-    up4w += up;
-    down4w += down;
-  }
-  return { up4w, down4w };
-}
-
-async function fetchNasdaqRevisions(symbol: string): Promise<Revisions | null> {
-  const url = `https://api.nasdaq.com/api/analyst/${encodeURIComponent(symbol)}/earnings-forecast`;
-  const res = await fetch(url, {
-    cache: "no-store",
-    headers: {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-      Accept: "application/json, text/plain, */*",
-    },
-    signal: AbortSignal.timeout(9000),
-  });
-  if (res.status === 401 || res.status === 403 || res.status === 429) {
-    throw new FeedRefusedError(`Nasdaq refused the request (HTTP ${res.status}), so the scan stopped and was not saved`);
-  }
-  if (!res.ok) throw new ForecastResponseError(`HTTP ${res.status}`);
-  const body = await res.json().catch(() => { throw new ForecastResponseError("non-JSON response"); });
-  if (!body?.data) {
-    const code = body?.status?.rCode;
-    throw new ForecastResponseError(Number.isInteger(code) ? `no data (status ${code})` : "no data");
-  }
-  return parseNasdaqRevisions(body.data);
-}
-
-/** Asks about one company per time slot and stops at the first refusal, so a block is never made worse. */
-export async function scanRevisions(
-  companies: Sp500Company[],
-  fetchRevisions: (symbol: string) => Promise<Revisions | null> = fetchNasdaqRevisions,
-  gapMs = REQUEST_GAP_MS,
-): Promise<CompanyRevisionRow[]> {
-  const rows: CompanyRevisionRow[] = [];
-  const requests: Array<Promise<void>> = [];
-  let refusal: unknown = null;
-  const failures = new Map<string, number>();
-  let missing = 0;
-  function miss(reason: string) {
-    failures.set(reason, (failures.get(reason) ?? 0) + 1);
-    missing++;
-  }
-  // Once 26 companies are unavailable, even perfect remaining coverage cannot reach 95%.
-  const maxMissing = companies.length === 500 ? companies.length - Math.ceil(companies.length * MIN_COVERAGE) : Infinity;
-
-  for (const company of companies) {
-    if (refusal || missing > maxMissing) break;
-    requests.push(
-      fetchRevisions(company.symbol).then(
-        (revisions) => {
-          if (revisions) rows.push({ ...company, ...revisions });
-          else miss("missing or invalid forecasts");
-        },
-        (err) => {
-          if (err instanceof FeedRefusedError) refusal ??= err;
-          else if (err instanceof ForecastResponseError) miss(err.message);
-          else miss(networkFailure(err));
-        },
-      ),
-    );
-    await new Promise((resolve) => setTimeout(resolve, gapMs));
-  }
-
-  await Promise.all(requests);
-  if (refusal) throw refusal;
-  if (missing > maxMissing) {
-    const details = [...failures].map(([reason, n]) => `${n} ${reason}`).join(", ");
-    throw new Error(`Nasdaq scan stopped below 95% coverage (${details}).`);
-  }
-  return rows;
-}
-
-/** Explains why a scan is too incomplete to save, or returns null. A partial feed must not look like a market move. */
-export function findCoverageProblem(rows: CompanyRevisionRow[], companies: Sp500Company[]): string | null {
-  if (companies.length !== 500 || companies.some((company) => !GICS_SECTORS.includes(company.sector))) {
-    return "A complete roster of 500 S&P companies with recognized sectors is required. Scan was not saved.";
-  }
-  const roster = new Map(companies.map((company) => [company.symbol, company.sector]));
-  if (roster.size !== companies.length || new Set(rows.map((r) => r.symbol)).size !== rows.length ||
-      rows.some((r) => roster.get(r.symbol) !== r.sector || !isCount(r.up4w) || !isCount(r.down4w))) {
-    return "Duplicate symbols, invalid counts or mismatched constituents. Scan was not saved.";
-  }
-  if (rows.length < companies.length * MIN_COVERAGE) {
-    return `Only ${rows.length} of ${companies.length} S&P 500 companies returned forecasts, so the scan was not saved`;
-  }
-  for (const sector of GICS_SECTORS) {
-    const expected = companies.filter((c) => c.sector === sector).length;
-    const received = rows.filter((r) => r.sector === sector).length;
-    if (received === 0 || received < expected * MIN_SECTOR_COVERAGE) {
-      return `Only ${received} of ${expected} ${sector} companies returned forecasts, so the scan was not saved`;
-    }
-  }
-  return null;
-}
+export class DatedScanError extends Error {}
 
 /** Use one data point per day. A live scan takes precedence over any imported history. */
 export function comparableEriReadings(
@@ -305,7 +149,7 @@ export async function saveEriScan(companies: Sp500Company[], rows: CompanyRevisi
   return scan;
 }
 
-/** A dated scan collected on another machine. Only the protected job may import it. */
+/** Validate every supplied ticker against the roster and recompute all breadth numbers. */
 export function decodeEriScan(input: string, companies: Sp500Company[], today = new Date().toISOString().slice(0, 10)) {
   let file;
   try {
@@ -331,7 +175,7 @@ export function decodeEriScan(input: string, companies: Sp500Company[], today = 
     const [symbol, sector, up4w, down4w] = row;
     if (expected.get(symbol) !== sector || !expected.delete(symbol)) throw invalid;
     if (up4w === null && down4w === null) continue;
-    if (!isCount(up4w) || !isCount(down4w)) throw invalid;
+    if (!isCount(up4w) || !isCount(down4w) || up4w > 10000 || down4w > 10000) throw invalid;
     rows.push({ symbol, sector, up4w, down4w });
   }
   if (expected.size || findCoverageProblem(rows, roster)) throw invalid;
@@ -347,6 +191,17 @@ export async function importDatedEriScan(input: string, companies: Sp500Company[
   const saved = await upsertObservations("ERI_US", [{ obsDate, value, metadata }],
     { status: "ok", source: scan.source }, "skip");
   return saved ? scan : null;
+}
+
+/** A same-day worker scan can supersede a local fallback. Keep a completed live reading intact. */
+export async function saveVpsEriScan(scan: EriScanResult) {
+  const { obsDate, eri: value, ...info } = scan;
+  const source = "Nasdaq analyst consensus, VPS scan";
+  const existing = await getObservations("ERI_US", obsDate);
+  if (existing.some((o) => o.obsDate !== obsDate || o.metadata?.collection !== "local")) return 0;
+  const metadata = { ...info, source, collection: "vps" };
+  return upsertObservations("ERI_US", [{ obsDate, value, metadata }],
+    { status: "ok", source }, existing.length ? "update" : "skip");
 }
 
 export async function syncEriBreadth(): Promise<{

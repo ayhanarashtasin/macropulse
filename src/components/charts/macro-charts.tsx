@@ -757,6 +757,8 @@ export function EriChart({
 
   const net = showSectors ? data.sectorValue : latest?.value;
   const eriText = signed(net != null ? net * 100 : null, 1, "%");
+  const scanLabel = meta?.collection === "local" ? "Verified local scan"
+    : meta?.collection === "vps" ? "VPS scan" : "";
   const source = showArchive ? (
     <>
       <a className="text-accent hover:underline" href="https://huggingface.co/datasets/OpenSourceAP/CrossSection" target="_blank" rel="noreferrer">
@@ -767,10 +769,10 @@ export function EriChart({
       {" · Monthly totals calculated from AnalystRevision"}
     </>
   ) : showSectors && meta?.basketSize
-    ? `Nasdaq${meta.collection === "local" ? " · Verified local scan" : ""} · ${meta.basketSize} of ${meta.universeSize ?? meta.basketSize} companies covered`
+    ? `Nasdaq${scanLabel ? " · " + scanLabel : ""} · ${meta.basketSize} of ${meta.universeSize ?? meta.basketSize} companies covered`
     : data.importedCount && !showSectors
       ? `${data.importedCount} imported ${data.importedCount === 1 ? "reading" : "readings"} · Nasdaq scans take precedence`
-      : meta?.collection === "local" ? "Nasdaq analyst consensus · Verified local scan" : "Nasdaq analyst consensus · Weekday scans";
+      : `Nasdaq analyst consensus · ${scanLabel || "Weekday scans"}`;
 
   return (
     <ChartCard

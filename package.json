@@ -10,6 +10,7 @@
     "test": "tsx --test tests/*.test.ts",
     "build:forecast-archive": "tsx scripts/build-forecast-archive.ts",
     "prepare:eri": "tsx scripts/prepare-eri.ts",
+    "build:collector": "esbuild scripts/eri-worker.ts --bundle --platform=node --target=node18 --outfile=out/eri-collector.cjs",
     "backfill:hy": "node --env-file-if-exists=.env.local --import tsx scripts/backfill-hy.ts",
     "db:push": "drizzle-kit push"
   },
@@ -34,6 +35,7 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "drizzle-kit": "^0.31.0",
+    "esbuild": "0.25.12",
     "tailwindcss": "^4.1.0",
     "tsx": "^4.19.0",
     "typescript": "^5.8.0"

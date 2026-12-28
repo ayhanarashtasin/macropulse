@@ -1,21 +1,12 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
-import { decodeEriScan, findCoverageProblem, scanRevisions } from "../src/lib/ingestors/eri";
-import { loadSp500Companies } from "../src/lib/ingestors/sp500";
+import { decodeEriScan } from "../src/lib/ingestors/eri";
+import { collectDatedEriScan } from "../src/lib/ingestors/eri-scan";
 
 // Prepare one dated snapshot off-host. Never write forecasts or credentials into the repository.
 async function main() {
-  const companies = await loadSp500Companies();
-  const results = await scanRevisions(companies);
-  const problem = findCoverageProblem(results, companies);
-  if (problem) throw new Error(problem);
-
-  const date = new Date().toISOString().slice(0, 10);
-  const byTicker = new Map(results.map((c) => [c.symbol, c]));
-  const rows = companies.map(({ symbol, sector }) => {
-    const counts = byTicker.get(symbol);
-    return [symbol, sector, counts?.up4w ?? null, counts?.down4w ?? null];
-  });
+  const { date, rows } = await collectDatedEriScan();
+  const companies = rows.map(([symbol, sector]) => ({ symbol, sector }));
   const payload = "gz1:" + gzipSync(JSON.stringify({ date, rows })).toString("base64url");
   const verified = decodeEriScan(payload, companies);
   const file = `data/eri-scan-${date}.txt`;
