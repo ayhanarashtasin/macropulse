@@ -138,6 +138,7 @@ interface NasdaqForecast {
 }
 
 export class FeedRefusedError extends Error {}
+class ForecastResponseError extends Error {}
 
 type Revisions = { up4w: number; down4w: number };
 
@@ -173,17 +174,23 @@ export function parseNasdaqRevisions(data?: {
 async function fetchNasdaqRevisions(symbol: string): Promise<Revisions | null> {
   const url = `https://api.nasdaq.com/api/analyst/${encodeURIComponent(symbol)}/earnings-forecast`;
   const res = await fetch(url, {
+    cache: "no-store",
     headers: {
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       Accept: "application/json, text/plain, */*",
     },
     signal: AbortSignal.timeout(9000),
   });
-  if (res.status === 403 || res.status === 429) {
+  if (res.status === 401 || res.status === 403 || res.status === 429) {
     throw new FeedRefusedError(`Nasdaq refused the request (HTTP ${res.status}), so the scan stopped and was not saved`);
   }
-  if (!res.ok) return null;
-  return parseNasdaqRevisions((await res.json())?.data);
+  if (!res.ok) throw new ForecastResponseError(`HTTP ${res.status}`);
+  const body = await res.json().catch(() => { throw new ForecastResponseError("non-JSON response"); });
+  if (!body?.data) {
+    const code = body?.status?.rCode;
+    throw new ForecastResponseError(Number.isInteger(code) ? `no data (status ${code})` : "no data");
+  }
+  return parseNasdaqRevisions(body.data);
 }
 
 /** Asks about one company per time slot and stops at the first refusal, so a block is never made worse. */
@@ -195,17 +202,27 @@ export async function scanRevisions(
   const rows: CompanyRevisionRow[] = [];
   const requests: Array<Promise<void>> = [];
   let refusal: unknown = null;
+  const failures = new Map<string, number>();
+  let missing = 0;
+  function miss(reason: string) {
+    failures.set(reason, (failures.get(reason) ?? 0) + 1);
+    missing++;
+  }
+  // Once 26 companies are unavailable, even perfect remaining coverage cannot reach 95%.
+  const maxMissing = companies.length === 500 ? companies.length - Math.ceil(companies.length * MIN_COVERAGE) : Infinity;
 
   for (const company of companies) {
-    if (refusal) break;
+    if (refusal || missing > maxMissing) break;
     requests.push(
       fetchRevisions(company.symbol).then(
         (revisions) => {
           if (revisions) rows.push({ ...company, ...revisions });
+          else miss("missing or invalid forecasts");
         },
         (err) => {
-          // Other failures (a timeout, a bad answer) only cost that one company
           if (err instanceof FeedRefusedError) refusal ??= err;
+          else if (err instanceof ForecastResponseError) miss(err.message);
+          else miss(err?.name === "TimeoutError" ? "timeout" : "network error");
         },
       ),
     );
@@ -214,6 +231,10 @@ export async function scanRevisions(
 
   await Promise.all(requests);
   if (refusal) throw refusal;
+  if (missing > maxMissing) {
+    const details = [...failures].map(([reason, n]) => `${n} ${reason}`).join(", ");
+    throw new Error(`Nasdaq scan stopped below 95% coverage (${details}).`);
+  }
   return rows;
 }
 
@@ -272,16 +293,64 @@ export async function saveEriScan(companies: Sp500Company[], rows: CompanyRevisi
   return scan;
 }
 
+/** A dated scan collected on another machine. Only the protected job may import it. */
+export function decodeEriScan(input: string, companies: Sp500Company[], today = new Date().toISOString().slice(0, 10)) {
+  const invalid = new Error("Invalid dated earnings scan or roster mismatch.");
+  let file;
+  try {
+    file = JSON.parse(input);
+  } catch {
+    throw invalid;
+  }
+  const date = file?.date;
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0, 10) !== date || date < "1997-01-01" || date > today ||
+      !Array.isArray(file.rows) || file.rows.length !== 500) throw invalid;
+  const expected = new Map(companies.map((c) => [c.symbol, c.sector]));
+  const rows: CompanyRevisionRow[] = [];
+  for (const row of file.rows) {
+    if (!Array.isArray(row) || row.length !== 4) throw invalid;
+    const [symbol, sector, up4w, down4w] = row;
+    if (expected.get(symbol) !== sector || !expected.delete(symbol)) throw invalid;
+    if (up4w === null && down4w === null) continue;
+    if (!isCount(up4w) || !isCount(down4w)) throw invalid;
+    rows.push({ symbol, sector, up4w, down4w });
+  }
+  if (expected.size || findCoverageProblem(rows, companies)) throw invalid;
+  return computeEriFromRevisions(rows, date, "Nasdaq analyst consensus, verified local scan", companies);
+}
+
+export async function importDatedEriScan(input: string, companies: Sp500Company[]) {
+  const scan = decodeEriScan(input, companies);
+  const { obsDate, eri: value, ...info } = scan;
+  // Do not backdate a newer scan or overwrite a live result, even if both finish together.
+  if ((await getObservations("ERI_US", obsDate)).length) return null;
+  const metadata = { ...info, collection: "local" };
+  const saved = await upsertObservations("ERI_US", [{ obsDate, value, metadata }],
+    { status: "ok", source: scan.source }, "skip");
+  return saved ? scan : null;
+}
+
 export async function syncEriBreadth(): Promise<{
   result: EriScanResult | null;
   error: string | null;
 }> {
+  const companies = await loadSp500Companies();
   try {
-    const companies = await loadSp500Companies();
     const result = await saveEriScan(companies, await scanRevisions(companies));
     return { result, error: null };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    let msg = err instanceof Error ? err.message : String(err);
+    const fallback = process.env.ERI_VERIFIED_SCAN?.trim();
+    if (fallback) {
+      try {
+        const result = await importDatedEriScan(fallback, companies);
+        if (result) return { result, error: `${msg} Loaded the verified local scan from ${result.obsDate}.` };
+      } catch {
+        // Never put the supplied data or a parser's input snippet into the public feed log.
+        msg += " Could not import the dated local scan.";
+      }
+    }
     await markSeriesError("ERI_US", msg);
     return { result: null, error: msg };
   }

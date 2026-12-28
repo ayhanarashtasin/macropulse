@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { getAllSeriesMeta, getObservations, upsertObservations } from "../src/db/store";
 import { computeCurrentMetricsSnapshot } from "../src/lib/engine/pipeline";
 import { scoreMacroRegime } from "../src/lib/engine/regime-scorer";
-import { getEriReadings, saveEriScan } from "../src/lib/ingestors/eri";
+import { getEriReadings, importDatedEriScan, saveEriScan } from "../src/lib/ingestors/eri";
 import { bundledSp500Companies } from "../src/lib/ingestors/sp500";
 
 // Node runs this test file in its own process. Use no file, network, scheduler, or credentials.
@@ -47,4 +47,18 @@ it("preserves overlapping backfills and switches to rankings without losing the 
   assert.equal(final.metrics.historicalWeight, 0.25); // Only the earnings series has been populated.
   assert.equal(final.earningsScore, 100);
   assert.doesNotMatch(final.pillars[2].history![0], /fixed scale/);
+
+  const file = (date: string) => JSON.stringify({
+    date, rows: companies.map((c) => [c.symbol, c.sector, 0, 1]),
+  });
+  assert.equal(await importDatedEriScan(file(obsDate), companies), null);
+  assert.equal(await importDatedEriScan(file("2009-12-30"), companies), null);
+  assert.equal((await getEriReadings()).at(-1)?.value, 1);
+  const localDate = "2010-01-02";
+  assert.equal((await importDatedEriScan(file(localDate), companies))?.eri, -1);
+  assert.equal((await getEriReadings()).at(-1)?.metadata?.collection, "local");
+  assert.equal(await importDatedEriScan(file(localDate), companies), null);
+  await saveEriScan(companies, responses, localDate);
+  assert.equal((await getEriReadings()).at(-1)?.value, 1);
+  assert.equal((await getEriReadings()).at(-1)?.metadata?.collection, undefined);
 });

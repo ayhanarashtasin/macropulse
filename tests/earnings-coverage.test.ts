@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { parseOfficialEriCsv } from "../src/lib/eri-history";
 import {
-  comparableEriReadings, computeEriFromRevisions, findCoverageProblem, parseNasdaqRevisions,
+  comparableEriReadings, computeEriFromRevisions, decodeEriScan, findCoverageProblem, parseNasdaqRevisions, scanRevisions,
 } from "../src/lib/ingestors/eri";
 import { bundledSp500Companies } from "../src/lib/ingestors/sp500";
 import { computeTrailingAverage, rankInHistory } from "../src/lib/transforms/inflation";
@@ -14,6 +14,39 @@ const today = "2026-12-28";
 const unavailable = ["BRK.B", "CBOE", "L"];
 
 describe("S&P 500 company coverage", () => {
+  it("stops a failed feed once the 95% coverage threshold is impossible", async () => {
+    let calls = 0;
+    await assert.rejects(scanRevisions(roster, async () => {
+      calls++;
+      return null;
+    }, 1), /26 missing or invalid forecasts/);
+    assert.equal(calls, 26);
+    let misses = 0;
+    const rows = await scanRevisions(roster, async () => ++misses <= 25 ? null : { up4w: 0, down4w: 0 }, 0);
+    assert.equal(rows.length, 475);
+  });
+
+  it("accepts only dated company counts matching the full roster and every coverage check", () => {
+    const rows = roster.map(({ symbol, sector }) => unavailable.includes(symbol)
+      ? [symbol, sector, null, null] : [symbol, sector, 1, 0]);
+    const read = (data: unknown[], date = today) => decodeEriScan(JSON.stringify({ date, rows: data }), roster, today);
+    const scan = read(rows);
+    assert.equal(scan.obsDate, today);
+    assert.equal(scan.basketSize, 497);
+    assert.equal(scan.upCompanies, 497);
+    assert.equal(scan.eri, 1);
+    assert.throws(() => read(rows, "2026-12-29"));
+    assert.throws(() => read(rows, "2026-02-29"));
+    assert.throws(() => read(rows.slice(1)));
+    assert.throws(() => read([rows[1], ...rows.slice(1)]));
+    assert.throws(() => read([[rows[0][0], "Fake", 0, 0], ...rows.slice(1)]));
+    assert.throws(() => read(rows.map(([symbol, sector], i) => [symbol, sector, i < 26 ? null : 1, i < 26 ? null : 0])));
+    for (const invalid of [null, "0", false, -5, 1.2]) {
+      assert.throws(() => read([[...rows[0].slice(0, 2), invalid, 0], ...rows.slice(1)]));
+    }
+    assert.throws(() => decodeEriScan("bad private input", roster, today), /Invalid dated earnings scan/);
+  });
+
   it("accepts zero revisions only if real counts are present and validates the four-week window", () => {
     const zero = { up: 0, down: "0", noOfEstimates: "2" };
     const yearly = (row: object) => parseNasdaqRevisions({ yearlyForecast: { rows: [row] } });

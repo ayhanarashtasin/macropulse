@@ -47,6 +47,15 @@ For each company the scan sums upward and downward estimate changes over four we
 
 It runs once per weekday: from the built-in timer on a normal server, or from the `sync-eri` cron on Vercel. To run it now, use `curl -X POST http://localhost:3000/api/cron/sync-eri`. Nasdaq does not document this feed, so it can change or refuse a server without notice. If that happens, the chart keeps the last good reading and **Data feeds** shows the error.
 
+### Recover a missing sector scan
+
+When the hosted feed fails, the last accepted readings stay visible. The scanner stops on a refusal or once 26 missing results make 95% coverage impossible.
+
+1. On a machine with permitted Nasdaq access, run `npm run prepare:eri`. It writes `data/eri-scan-YYYY-MM-DD.json` only after the same roster and coverage checks used by the dashboard. Keep this file out of Git.
+2. For one deployment, provide that JSON as the server-only environment variable `ERI_VERIFIED_SCAN`. Use the sensitive setting in Vercel and deploy.
+3. Run the existing `/api/cron/sync-eri` job. It tries the hosted feed first. On failure it can import the local counts if the date is valid, membership matches and there is no same-day or newer scan. An import recalculates the score, marks the run as partial and labels the chart with the actual date and source.
+4. Check **Data feeds** and **Earnings revisions**, then remove the variable. The database keeps the observation. A later successful hosted scan takes precedence. A dated import cannot update itself on subsequent days.
+
 ### Import historical revisions
 
 Under **Earnings revisions → Import CSV**, use one S&P 500 four-week net breadth observation per date, starting in 1997 or later. Use the actual membership on each observation date. The importer checks the file layout, dates, values and count coverage. Check the source methodology before importing. The app cannot infer the underlying universe from a percentage alone.

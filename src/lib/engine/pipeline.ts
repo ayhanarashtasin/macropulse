@@ -324,13 +324,13 @@ async function performEriSync(): ReturnType<typeof syncEriBreadth> {
   const res = await syncEriBreadth();
   await recordSyncRun({
     jobName: "sync-eri",
-    status: res.error ? "error" : "ok",
+    status: res.error ? (res.result ? "partial" : "error") : "ok",
     rowsUpserted: res.result ? 1 : 0,
     errorMessage: res.error,
     startedAt,
     finishedAt: new Date().toISOString(),
   });
-  if (!res.error) await runRegimeAlertsAndBrief({ forceAiRefresh: true }); // the brief quotes this once-a-day number
+  if (res.result) await runRegimeAlertsAndBrief({ forceAiRefresh: true });
   return res;
 }
 

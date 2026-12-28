@@ -767,10 +767,10 @@ export function EriChart({
       {" · Monthly totals calculated from AnalystRevision"}
     </>
   ) : showSectors && meta?.basketSize
-    ? `Nasdaq · ${meta.basketSize} of ${meta.universeSize ?? meta.basketSize} companies covered`
+    ? `Nasdaq${meta.collection === "local" ? " · Verified local scan" : ""} · ${meta.basketSize} of ${meta.universeSize ?? meta.basketSize} companies covered`
     : data.importedCount && !showSectors
       ? `${data.importedCount} imported ${data.importedCount === 1 ? "reading" : "readings"} · Nasdaq scans take precedence`
-      : "Nasdaq analyst consensus · Weekday scans";
+      : meta?.collection === "local" ? "Nasdaq analyst consensus · Verified local scan" : "Nasdaq analyst consensus · Weekday scans";
 
   return (
     <ChartCard

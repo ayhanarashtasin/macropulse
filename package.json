@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "build:forecast-archive": "tsx scripts/build-forecast-archive.ts",
+    "prepare:eri": "tsx scripts/prepare-eri.ts",
     "backfill:hy": "node --env-file-if-exists=.env.local --import tsx scripts/backfill-hy.ts",
     "db:push": "drizzle-kit push"
   },
