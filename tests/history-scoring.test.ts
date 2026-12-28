@@ -1,7 +1,7 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { buildDeterministicBrief } from "../src/lib/engine/ai-brief";
-import { scoreMacroRegime } from "../src/lib/engine/regime-scorer";
+import { scoreMacroRegime, weightedPillarTotal } from "../src/lib/engine/regime-scorer";
 import { fetchJapanM2 } from "../src/lib/ingestors/central-banks";
 import { buildGlobalRealM2Series } from "../src/lib/transforms/global-m2";
 import {
@@ -68,6 +68,16 @@ describe("Scores based on history", () => {
     }));
     assert.equal(good.compositeScore, 90);
     assert.equal(good.verdict, "FAVORABLE");
+  });
+
+  it("rounds a weighted score of 43.50 up to 44 as shown in the input breakdown", () => {
+    const scored = scoreMacroRegime(metrics({
+      hySpread: rank(44), realYield10y: rank(44), realM2YoY: rank(33), realM2Ann3m: rank(33),
+      earningsRevisions: rank(50), inflationGap: rank(79), realPolicyRate: rank(79),
+    }));
+    assert.deepEqual(scored.pillars.map((p) => p.score), [56, 33, 50, 21]);
+    assert.equal(weightedPillarTotal(scored.pillars), 43.5);
+    assert.equal(scored.compositeScore, 44);
   });
 
   it("counts only ranked inputs in the displayed share of the score", () => {

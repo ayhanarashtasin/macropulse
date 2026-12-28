@@ -2,7 +2,7 @@
 
 import { Fragment } from "react";
 import { AlertTriangle, OctagonAlert } from "lucide-react";
-import { hasScoringHistory } from "@/lib/engine/regime-scorer";
+import { hasScoringHistory, weightedPillarTotal } from "@/lib/engine/regime-scorer";
 import type { AlertRule, LivePulse, RegimeSnapshot, RegimeVerdict } from "@/lib/types";
 import {
   ALERT_TONE,
@@ -175,7 +175,7 @@ function ScoreHistory({ regime }: { regime: RegimeSnapshot }) {
         <p>Each rank compares the latest reading with its history since 1997 or the first available date. A score of 50 is typical.</p>
         <p className="font-mono text-xs leading-5 text-fg" aria-label="Weighted score before any credit cap">
           {regime.pillars.map((p) => `${p.score} × ${Math.round(p.weight * 100)}%`).join(" + ")}
-          {" = "}{Number(regime.pillars.reduce((sum, p) => sum + p.score * p.weight, 0).toFixed(2))}
+          {" = "}{weightedPillarTotal(regime.pillars)}
           {regime.metrics.circuitBreakerActive ? " before the credit cap" : " before rounding"}
         </p>
         <dl className="divide-y divide-line">

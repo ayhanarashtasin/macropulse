@@ -76,6 +76,11 @@ export function verdictFromScore(score: number): RegimeVerdict {
   return "UNFAVORABLE";
 }
 
+/** Round the sum once. Integer pillar scores and whole percentage weights give exact hundredths. */
+export function weightedPillarTotal(pillars: readonly Pick<PillarScore, "weight" | "score">[]): number {
+  return pillars.reduce((sum, p) => sum + p.score * Math.round(p.weight * 100), 0) / 100;
+}
+
 export function scoreMacroRegime(metrics: MacroMetricsSnapshot): Omit<RegimeSnapshot, "id" | "computedAt"> {
   const history = metrics.history;
 
@@ -200,12 +205,6 @@ export function scoreMacroRegime(metrics: MacroMetricsSnapshot): Omit<RegimeSnap
 
   const policyScore = Math.round(clamp(infScore * policy.inflation + policyStanceScore * policy.rate, 0, 100));
 
-  // Weighted Composite Score
-  let compositeScore = Math.round(
-    finCondScore * financial.weight + liquidityScore * liquidity.weight +
-    earningsScore * earnings.weight + policyScore * policy.weight,
-  );
-
   // Institutional "Spread-Trumps-Yield" Circuit Breaker
   let circuitBreakerActive = false;
   let circuitBreakerReason: string | null = null;
@@ -216,12 +215,6 @@ export function scoreMacroRegime(metrics: MacroMetricsSnapshot): Omit<RegimeSnap
     circuitBreakerActive = true;
     circuitBreakerReason = `HY Credit Spread widened +${Math.round(metrics.hySpreadDelta20dBps)} bps in 20 days (>= +100 bps shock)`;
   }
-
-  if (circuitBreakerActive) {
-    compositeScore = Math.min(compositeScore, 24);
-  }
-
-  const verdict = verdictFromScore(compositeScore);
 
   const higherLower = { low: "lower than", high: "higher than" };
   const fasterSlower = { low: "slower than", high: "faster than" };
@@ -318,6 +311,10 @@ export function scoreMacroRegime(metrics: MacroMetricsSnapshot): Omit<RegimeSnap
       history: policyLines,
     },
   ];
+
+  const weightedScore = Math.round(weightedPillarTotal(pillars));
+  const compositeScore = circuitBreakerActive ? Math.min(weightedScore, 24) : weightedScore;
+  const verdict = verdictFromScore(compositeScore);
 
   // Include the contribution from each ranked input, even for partially ranked pillars.
   const ranked = (h: HistoryRank | null | undefined) => Number(hasScoringHistory(h));
