@@ -27,7 +27,7 @@ Each input with enough history is ranked against its readings from January 1997 
 
 | Pillar (weight) | Inputs | Better when | History starts |
 |---|---|---|---|
-| Financial conditions (35%) | High-yield spread (65%), 10Y real yield (35%) | Low | 1997 |
+| Financial conditions (35%) | High-yield spread (65%), 10Y real yield (35%) | Low | Public spread from Dec 2023, real yield from 1997 |
 | Global liquidity (25%) | Real M2 growth over 1 year (70%) and 3 months (30%) | High | 2000 and 1999 |
 | Earnings momentum (25%) | S&P 500 net earnings revisions | High | December 2026 |
 | Monetary policy (15%) | Distance of core PCE inflation from 2% (55%), real Fed funds rate (45%) | Low | 1997 |
@@ -37,7 +37,7 @@ Each input with enough history is ranked against its readings from January 1997 
 - Ranking requires a span of at least ten years and observations in at least 120 distinct months. Until comparable earnings history reaches this threshold, the 25% earnings pillar uses its existing fixed scale. With no comparable scan or import it scores a neutral 50. The remaining inputs account for up to 75% of the composite.
 - A fast rise in spreads or real yields within 20 days still takes points off, and a spread of 600 bps or a 100 bps jump still caps the total at 24.
 
-The high-yield history needs the one-time backfill below on every database, including production. Without it, only three years are available and that input stays on the fixed scale.
+The public dashboard uses the shorter FRED window for high-yield spreads. While this input (22.75% of the score) and earnings (25%) use fixed scales, historical ranks cover 52.25% of the score. A private database with the full high-yield history can produce a different score for the same day.
 
 ## Earnings revisions
 
@@ -54,7 +54,7 @@ When the hosted feed fails, the last accepted readings stay visible. The scanner
 1. On a machine with permitted Nasdaq access, run `npm run prepare:eri`. It writes `data/eri-scan-YYYY-MM-DD.txt` only after the same roster and coverage checks used by the dashboard. Keep this file out of Git.
 2. For one deployment, provide the single line from that file as the server-only environment variable `ERI_VERIFIED_SCAN`. Use the sensitive setting in Vercel and deploy.
 3. Run the existing `/api/cron/sync-eri` job. It tries the hosted feed first. On failure it can import the local counts if the date is valid, membership matches and there is no same-day or newer scan. An import recalculates the score, marks the run as partial and labels the chart with the actual date and source.
-4. Check **Data feeds** and **Earnings revisions**, then remove the variable. The database keeps the observation. A later successful hosted scan takes precedence. A dated import cannot update itself on subsequent days.
+4. Check **Data feeds** and **Earnings revisions**, then remove the variable and redeploy. Verify that the chart still shows the saved observation. A later successful hosted scan takes precedence. A dated import cannot update itself on subsequent days.
 
 ### Import historical revisions
 
@@ -76,9 +76,9 @@ The monthly totals are derived from [Open Source Asset Pricing, Chen & Zimmerman
 
 ## High-yield spread history
 
-In **Overview → Real yield and credit spread**, select **Max** for daily closes since January 1997, or open `/?range=MAX#chart-real-yield`. The orange line is the [ICE BofA US High Yield Index Option-Adjusted Spread (BAMLH0A0HYM2)](https://fred.stlouisfed.org/series/BAMLH0A0HYM2). The separate Moody’s Baa line measures investment-grade credit.
+In **Overview → Real yield and credit spread**, select **Max** or open `/?range=MAX#chart-real-yield`. The orange line is the [ICE BofA US High Yield Index Option-Adjusted Spread (BAMLH0A0HYM2)](https://fred.stlouisfed.org/series/BAMLH0A0HYM2). Check the dates below the chart for its available history. The separate Moody’s Baa line measures investment-grade credit.
 
-Since April 2026, FRED has provided only the latest three years of this series, including when using an API key. For an internal-use database, run `npm run backfill:hy` once from the project root. It uses the database selected by `.env.local`, defaulting to local SQLite.
+**Keep the January 1997 backfill private.** The public Vercel site uses the shorter series from FRED. Before running `npm run backfill:hy`, check `DATABASE_URL` in your shell and `.env.local`. Use the default local SQLite database or a private database. The dashboard API serves stored observations, so never point this command at the public site's database.
 
 The command verifies the [November 4, 2025 capture of FRED’s CSV](https://web.archive.org/web/20251104204105id_/https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLH0A0HYM2) through November 3, 2025 against [recent FRED data](https://fred.stlouisfed.org/data/BAMLH0A0HYM2) and existing observations. It skips missing values and keeps weekend month-end readings. Regular syncs preserve older rows. Rerun the command to refresh the local CSV.
 
