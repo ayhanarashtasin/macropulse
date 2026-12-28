@@ -7,7 +7,9 @@ export interface Sp500Company {
 const LIST_URL =
   "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv";
 
-// Copy of that list from 2026-12-28 by GICS sector, used when it cannot be read. One share class per company.
+// Preserve the list's effective date so a dated import uses the correct membership.
+export const BUNDLED_SP500_DATE = "2026-12-28";
+// Copy by GICS sector, with one share class per company.
 const BUNDLED_LIST: Record<string, string> = {
   "Communication Services":
     "GOOGL APP T CHTR CMCSA ECHO FOXA LYV META NFLX NWSA OMC RDDT SKYD TMUS TTWO TKO VZ DIS",

@@ -51,8 +51,8 @@ It runs once per weekday: from the built-in timer on a normal server, or from th
 
 When the hosted feed fails, the last accepted readings stay visible. The scanner stops on a refusal or once 26 missing results make 95% coverage impossible.
 
-1. On a machine with permitted Nasdaq access, run `npm run prepare:eri`. It writes `data/eri-scan-YYYY-MM-DD.json` only after the same roster and coverage checks used by the dashboard. Keep this file out of Git.
-2. For one deployment, provide that JSON as the server-only environment variable `ERI_VERIFIED_SCAN`. Use the sensitive setting in Vercel and deploy.
+1. On a machine with permitted Nasdaq access, run `npm run prepare:eri`. It writes `data/eri-scan-YYYY-MM-DD.txt` only after the same roster and coverage checks used by the dashboard. Keep this file out of Git.
+2. For one deployment, provide the single line from that file as the server-only environment variable `ERI_VERIFIED_SCAN`. Use the sensitive setting in Vercel and deploy.
 3. Run the existing `/api/cron/sync-eri` job. It tries the hosted feed first. On failure it can import the local counts if the date is valid, membership matches and there is no same-day or newer scan. An import recalculates the score, marks the run as partial and labels the chart with the actual date and source.
 4. Check **Data feeds** and **Earnings revisions**, then remove the variable. The database keeps the observation. A later successful hosted scan takes precedence. A dated import cannot update itself on subsequent days.
 

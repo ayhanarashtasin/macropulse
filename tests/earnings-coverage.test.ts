@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { gzipSync } from "node:zlib";
 import { parseOfficialEriCsv } from "../src/lib/eri-history";
 import {
   comparableEriReadings, computeEriFromRevisions, decodeEriScan, findCoverageProblem, parseNasdaqRevisions, scanRevisions,
@@ -31,6 +32,10 @@ describe("S&P 500 company coverage", () => {
       ? [symbol, sector, null, null] : [symbol, sector, 1, 0]);
     const read = (data: unknown[], date = today) => decodeEriScan(JSON.stringify({ date, rows: data }), roster, today);
     const scan = read(rows);
+    const packed = "gz1:" + gzipSync(JSON.stringify({ date: today, rows })).toString("base64url");
+    assert.deepEqual(decodeEriScan(packed, roster, today), scan);
+    assert.throws(() => decodeEriScan(packed.slice(0, -12), roster, today), /format/);
+    assert.throws(() => decodeEriScan("gz1:" + gzipSync("x".repeat(50000)).toString("base64url"), roster, today), /format/);
     assert.equal(scan.obsDate, today);
     assert.equal(scan.basketSize, 497);
     assert.equal(scan.upCompanies, 497);

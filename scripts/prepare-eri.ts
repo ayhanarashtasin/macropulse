@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 import { decodeEriScan, findCoverageProblem, scanRevisions } from "../src/lib/ingestors/eri";
 import { loadSp500Companies } from "../src/lib/ingestors/sp500";
 
@@ -15,9 +16,9 @@ async function main() {
     const counts = byTicker.get(symbol);
     return [symbol, sector, counts?.up4w ?? null, counts?.down4w ?? null];
   });
-  const payload = JSON.stringify({ date, rows });
+  const payload = "gz1:" + gzipSync(JSON.stringify({ date, rows })).toString("base64url");
   const verified = decodeEriScan(payload, companies);
-  const file = `data/eri-scan-${date}.json`;
+  const file = `data/eri-scan-${date}.txt`;
   await mkdir("data", { recursive: true });
   await writeFile(file, payload, { flag: "wx", mode: 0o600 });
   console.log(`${file} · ${verified.basketSize} of ${verified.universeSize} companies · ${(100 * verified.eri).toFixed(2)}% net`);

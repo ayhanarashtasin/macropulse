@@ -1,5 +1,6 @@
+import { gunzipSync } from "node:zlib";
 import { getObservations, markSeriesError, upsertObservations } from "@/db/store";
-import { GICS_SECTORS, loadSp500Companies, type Sp500Company } from "@/lib/ingestors/sp500";
+import { BUNDLED_SP500_DATE, bundledSp500Companies, GICS_SECTORS, loadSp500Companies, type Sp500Company } from "@/lib/ingestors/sp500";
 import type { Observation } from "@/lib/types";
 
 export { parseOfficialEriCsv } from "@/lib/eri-history";
@@ -139,6 +140,17 @@ interface NasdaqForecast {
 
 export class FeedRefusedError extends Error {}
 class ForecastResponseError extends Error {}
+class DatedScanError extends Error {}
+
+// Diagnostics are visible in Data feeds. Never expose response bodies, URLs or platform secrets.
+function networkFailure(err: unknown) {
+  if (!(err instanceof Error)) return "network error";
+  if (err.name === "TimeoutError") return "timeout";
+  const cause = err.cause ?? err;
+  const code = (cause as { code?: unknown })?.code;
+  return typeof code === "string" && /^(?:E[A-Z_]+|UND_ERR_[A-Z_]+)$/.test(code) && code.length <= 36
+    ? `network error (${code})` : "network error";
+}
 
 type Revisions = { up4w: number; down4w: number };
 
@@ -222,7 +234,7 @@ export async function scanRevisions(
         (err) => {
           if (err instanceof FeedRefusedError) refusal ??= err;
           else if (err instanceof ForecastResponseError) miss(err.message);
-          else miss(err?.name === "TimeoutError" ? "timeout" : "network error");
+          else miss(networkFailure(err));
         },
       ),
     );
@@ -295,18 +307,24 @@ export async function saveEriScan(companies: Sp500Company[], rows: CompanyRevisi
 
 /** A dated scan collected on another machine. Only the protected job may import it. */
 export function decodeEriScan(input: string, companies: Sp500Company[], today = new Date().toISOString().slice(0, 10)) {
-  const invalid = new Error("Invalid dated earnings scan or roster mismatch.");
   let file;
   try {
-    file = JSON.parse(input);
+    const text = input.startsWith("gz1:")
+      ? gunzipSync(Buffer.from(input.slice(4), "base64url"), { maxOutputLength: 48_000 }).toString("utf8")
+      : input;
+    file = JSON.parse(text);
   } catch {
-    throw invalid;
+    throw new DatedScanError("Invalid dated earnings scan format.");
   }
   const date = file?.date;
   if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
-      new Date(date).toISOString().slice(0, 10) !== date || date < "1997-01-01" || date > today ||
-      !Array.isArray(file.rows) || file.rows.length !== 500) throw invalid;
-  const expected = new Map(companies.map((c) => [c.symbol, c.sector]));
+      new Date(date).toISOString().slice(0, 10) !== date || date < "1997-01-01" || date > today) {
+    throw new DatedScanError("Invalid earnings scan date.");
+  }
+  if (!Array.isArray(file.rows) || file.rows.length !== 500) throw new DatedScanError("Incomplete earnings scan.");
+  const roster = date === BUNDLED_SP500_DATE ? bundledSp500Companies() : companies;
+  const expected = new Map(roster.map((c) => [c.symbol, c.sector]));
+  const invalid = new DatedScanError("Invalid earnings counts or roster mismatch.");
   const rows: CompanyRevisionRow[] = [];
   for (const row of file.rows) {
     if (!Array.isArray(row) || row.length !== 4) throw invalid;
@@ -316,8 +334,8 @@ export function decodeEriScan(input: string, companies: Sp500Company[], today = 
     if (!isCount(up4w) || !isCount(down4w)) throw invalid;
     rows.push({ symbol, sector, up4w, down4w });
   }
-  if (expected.size || findCoverageProblem(rows, companies)) throw invalid;
-  return computeEriFromRevisions(rows, date, "Nasdaq analyst consensus, verified local scan", companies);
+  if (expected.size || findCoverageProblem(rows, roster)) throw invalid;
+  return computeEriFromRevisions(rows, date, "Nasdaq analyst consensus, verified local scan", roster);
 }
 
 export async function importDatedEriScan(input: string, companies: Sp500Company[]) {
@@ -346,9 +364,8 @@ export async function syncEriBreadth(): Promise<{
       try {
         const result = await importDatedEriScan(fallback, companies);
         if (result) return { result, error: `${msg} Loaded the verified local scan from ${result.obsDate}.` };
-      } catch {
-        // Never put the supplied data or a parser's input snippet into the public feed log.
-        msg += " Could not import the dated local scan.";
+      } catch (failure) {
+        msg += failure instanceof DatedScanError ? ` ${failure.message}` : " Failed to store the local scan.";
       }
     }
     await markSeriesError("ERI_US", msg);
