@@ -2,7 +2,7 @@ import { getObservations } from "@/db/store";
 import { computeLiveGlobalM2WithBaseUsdRates } from "@/lib/transforms/global-m2";
 import type { LivePulse } from "@/lib/types";
 
-// ponytail: in-process 60s TTL cache avoids hammering upstream FX/quote APIs; move to Redis/Vercel Runtime Cache if scaled across multiple replicas
+// ponytail: in-process 60s TTL cache avoids hammering upstream FX APIs; move to Redis/Vercel Runtime Cache if scaled across multiple replicas
 let cachedPulse: { data: LivePulse; expiresAt: number } | null = null;
 
 async function fetchLiveFx(): Promise<{
@@ -65,63 +65,14 @@ async function fetchLiveFx(): Promise<{
   return { EUR: null, JPY: null, CNY: null, GBP: null, date: null, source: "Unavailable" };
 }
 
-async function fetchYahooV8Quote(symbol: string): Promise<{ price: number | null; changePct: number | null }> {
-  try {
-    const url = `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=5d&interval=1d`;
-    const res = await fetch(url, {
-      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
-      signal: AbortSignal.timeout(7000),
-    });
-    if (!res.ok) return { price: null, changePct: null };
-    const json = (await res.json()) as {
-      chart?: {
-        result?: Array<{
-          meta?: {
-            regularMarketPrice?: number;
-            chartPreviousClose?: number;
-            previousClose?: number;
-          };
-          indicators?: {
-            quote?: Array<{ close?: Array<number | null> }>;
-          };
-        }>;
-      };
-    };
-    const result = json?.chart?.result?.[0];
-    const price = result?.meta?.regularMarketPrice ?? null;
-    const closes = (result?.indicators?.quote?.[0]?.close ?? []).filter(
-      (v): v is number => typeof v === "number" && Number.isFinite(v),
-    );
-    const prev =
-      closes.length >= 2
-        ? closes[closes.length - 2]
-        : (result?.meta?.previousClose ?? result?.meta?.chartPreviousClose ?? null);
-
-    const changePct =
-      price != null && prev != null && prev !== 0 ? Number((((price - prev) / prev) * 100).toFixed(2)) : null;
-    return {
-      price: price != null ? Number(price.toFixed(3)) : null,
-      changePct,
-    };
-  } catch {
-    return { price: null, changePct: null };
-  }
-}
-
 export async function getLivePulse(forceFresh = false): Promise<LivePulse> {
   const now = Date.now();
   if (!forceFresh && cachedPulse && cachedPulse.expiresAt > now) {
     return cachedPulse.data;
   }
 
-  const [fxRates, tnx10y, hyg, tip, ief, vix, spx, usM2, ezM2, cnM2, jpM2, ukM4, cpi] = await Promise.all([
+  const [fxRates, usM2, ezM2, cnM2, jpM2, ukM4, cpi] = await Promise.all([
     fetchLiveFx(),
-    fetchYahooV8Quote("^TNX"),
-    fetchYahooV8Quote("HYG"),
-    fetchYahooV8Quote("TIP"),
-    fetchYahooV8Quote("IEF"),
-    fetchYahooV8Quote("^VIX"),
-    fetchYahooV8Quote("^GSPC"),
     getObservations("M2SL"),
     getObservations("ECB_M2"),
     getObservations("CN_M2"),
@@ -166,7 +117,6 @@ export async function getLivePulse(forceFresh = false): Promise<LivePulse> {
     fxRates,
     liveGlobalRealM2Trillions,
     liveGlobalNominalM2Trillions,
-    marketQuotes: { tnx10y, hyg, tip, ief, vix, spx },
   };
 
   cachedPulse = { data: pulse, expiresAt: now + 60_000 };

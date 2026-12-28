@@ -1,4 +1,4 @@
-import type { Observation } from "@/lib/types";
+import type { HistoryRank, Observation } from "@/lib/types";
 
 export interface DatedValue {
   date: string;
@@ -82,17 +82,55 @@ export function computeDeltaObservations(points: Observation[], lookbackObs = 20
   return Number((latest - prev).toFixed(4));
 }
 
-export function computeRollingAverage(points: Observation[], windowSize: number): DatedValue[] {
-  const out: DatedValue[] = [];
+/** Average of the readings in the last `days` days, so weekly and daily readings mean the same thing. */
+export function computeTrailingAverage(points: Observation[], days: number): Array<DatedValue & { count: number }> {
+  const time = points.map((p) => Date.parse(p.obsDate));
+  let start = 0;
   let sum = 0;
-  for (let i = 0; i < points.length; i++) {
-    sum += points[i].value;
-    if (i >= windowSize) sum -= points[i - windowSize].value;
-    const denom = Math.min(i + 1, windowSize);
-    out.push({
-      date: points[i].obsDate,
-      value: Number((sum / denom).toFixed(4)),
-    });
+  return points.map((p, i) => {
+    sum += p.value;
+    while (time[start] <= time[i] - days * 86_400_000) sum -= points[start++].value;
+    const count = i - start + 1;
+    return { date: p.obsDate, count, value: Number((sum / count).toFixed(4)) };
+  });
+}
+
+// First day of market data for the 10-year TIPS yield (DFII10)
+const TIPS_START = "2003-01-02";
+
+/** 10-year real yield before TIPS data exists, estimated as the nominal yield minus that month's CPI inflation. */
+export function estimateRealYieldBeforeTips(nominalYield: Observation[], cpiYoY: DatedValue[]): DatedValue[] {
+  const cpiByMonth = new Map(cpiYoY.map((p) => [monthKey(p.date), p.value]));
+  const out: DatedValue[] = [];
+  for (const p of nominalYield) {
+    if (p.obsDate >= TIPS_START) break;
+    const cpi = cpiByMonth.get(monthKey(p.obsDate));
+    if (cpi != null) out.push({ date: p.obsDate, value: Number((p.value - cpi).toFixed(2)) });
   }
   return out;
+}
+
+/** Ranks the latest reading among all readings of the series, from 0 (lowest) to 100 (highest). Ties count half. */
+export function rankInHistory(series: DatedValue[], through = new Date().toISOString().slice(0, 10)): HistoryRank | null {
+  // Some index levels start in 1996 to calculate 1997 inflation. Keep that warm-up year out of every rank.
+  const readings = series.filter((p) => p.date >= "1997-01-01" && p.date <= through && Number.isFinite(p.value));
+  if (!readings.length) return null;
+  const first = readings[0];
+  const latest = readings[readings.length - 1];
+  let below = 0;
+  let equal = 0;
+  const months = new Set<string>();
+  for (const p of readings) {
+    months.add(p.date.slice(0, 7));
+    if (p.value < latest.value) below++;
+    else if (p.value === latest.value) equal++;
+  }
+  return {
+    rank: Number((((below + equal / 2) / readings.length) * 100).toFixed(1)),
+    from: first.date,
+    through: latest.date,
+    count: readings.length,
+    months: months.size,
+    years: Number(((Date.parse(latest.date) - Date.parse(first.date)) / (365.25 * 86_400_000)).toFixed(1)),
+  };
 }

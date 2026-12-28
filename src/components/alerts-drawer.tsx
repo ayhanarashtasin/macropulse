@@ -175,7 +175,9 @@ export function SystemView({
       const res = await fetch("/api/cron/sync-macro", { method: "POST" });
       const json = await res.json();
       if (res.ok) {
-        setNotice({ text: `Synced ${(json.rowsUpserted ?? 0).toLocaleString()} observations across all feeds.` });
+        setNotice({
+          text: `Synced ${(json.rowsUpserted ?? 0).toLocaleString()} observations. S&P 500 earnings revisions update separately, once a day.`,
+        });
         onFullSyncComplete();
       } else {
         setNotice({ text: json.error || "The sync failed. Try again.", failed: true });
@@ -243,7 +245,7 @@ export function SystemView({
           )}
           <Button variant={tab === "health" ? "primary" : "secondary"} disabled={syncing} onClick={triggerFullSync}>
             <RefreshCw aria-hidden className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
-            {syncing ? "Syncing…" : "Sync all feeds"}
+            {syncing ? "Syncing…" : "Sync feeds"}
           </Button>
         </div>
       </div>
@@ -359,7 +361,9 @@ export function SystemView({
                   <li key={run.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-5 py-3">
                     <span className="font-mono text-[13px] font-medium">{run.jobName}</span>
                     <span className="flex flex-wrap items-center gap-3 text-xs text-fg-3">
-                      <span className="font-mono">{run.rowsUpserted.toLocaleString()} rows</span>
+                      <span className="font-mono">
+                        {run.rowsUpserted.toLocaleString()} {run.rowsUpserted === 1 ? "row" : "rows"}
+                      </span>
                       <LocalTime iso={run.finishedAt} dateToo />
                       <Tag tone={RUN_TONE[run.status]}>{run.status === "ok" ? "OK" : sentenceCase(run.status)}</Tag>
                     </span>

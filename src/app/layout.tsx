@@ -4,7 +4,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "MacroPulse — Dynamic Macro Regime & Liquidity Monitor",
   description:
-    "Live 4-pillar macro dashboard overlaying 10-year real yields with high-yield credit spreads, inflation with Fed policy rates, Citi-methodology earnings revision breadth, and inflation-adjusted Global Real M2.",
+    "Live 4-pillar macro dashboard overlaying 10-year real yields with high-yield credit spreads, inflation with Fed policy rates, S&P 500 earnings revisions by sector, and inflation-adjusted Global Real M2.",
 };
 
 export const viewport: Viewport = {

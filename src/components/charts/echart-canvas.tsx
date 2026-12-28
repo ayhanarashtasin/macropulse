@@ -23,6 +23,8 @@ export function EChartCanvas({
   const instanceRef = useRef<echarts.ECharts | null>(null);
   const onWidthChangeRef = useRef(onWidthChange);
   onWidthChangeRef.current = onWidthChange;
+  // Lines the reader switched off in the legend, kept when new data replaces the chart options
+  const legendSelectedRef = useRef<Record<string, boolean>>({});
 
   useEffect(() => {
     const el = containerRef.current;
@@ -30,10 +32,31 @@ export function EChartCanvas({
 
     const chart = echarts.init(el, undefined, { renderer: "canvas" });
     instanceRef.current = chart;
+    chart.on("legendselectchanged", (event) => {
+      Object.assign(legendSelectedRef.current, (event as { selected: Record<string, boolean> }).selected);
+    });
     if (syncGroup) {
       chart.group = syncGroup;
       echarts.connect(syncGroup);
     }
+
+    // On a chart that can zoom, ECharts cancels every wheel turn, even the ones it does not use, and the page
+    // stops scrolling. So it gets the wheel only with Ctrl held, and it loses the finger (and hides its tooltip)
+    // as soon as the browser starts to scroll the page with that finger.
+    const listeners = new AbortController();
+    const listen = { capture: true, passive: true, signal: listeners.signal };
+    let pageScrolling = false;
+    el.addEventListener("wheel", (event) => !event.ctrlKey && event.stopPropagation(), listen);
+    el.addEventListener("touchstart", () => (pageScrolling = false), listen);
+    el.addEventListener("touchmove", (event) => pageScrolling && event.stopPropagation(), listen);
+    el.addEventListener(
+      "pointercancel",
+      () => {
+        pageScrolling = true;
+        chart.getZr().trigger("globalout", { type: "globalout" });
+      },
+      listen,
+    );
 
     const ro = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width;
@@ -44,6 +67,7 @@ export function EChartCanvas({
 
     return () => {
       ro.disconnect();
+      listeners.abort();
       chart.dispose();
       instanceRef.current = null;
     };
@@ -55,6 +79,7 @@ export function EChartCanvas({
         animation: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
         textStyle: { fontFamily: getComputedStyle(document.body).fontFamily },
         ...option,
+        legend: option.legend && { ...option.legend, selected: { ...legendSelectedRef.current } },
       },
       { notMerge: true, lazyUpdate: true },
     );
@@ -65,7 +90,8 @@ export function EChartCanvas({
       ref={containerRef}
       role="img"
       aria-label={label}
-      className={`w-full ${heightClassName}`}
+      // Up and down scrolls the page; sideways and pinch are for the chart
+      className={`w-full ${option.dataZoom ? "touch-pan-y" : ""} ${heightClassName}`}
     />
   );
 }

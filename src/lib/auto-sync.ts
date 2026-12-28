@@ -1,11 +1,21 @@
 import { getRecentSyncRuns } from "@/db/store";
-import { runFullMacroSync } from "@/lib/engine/pipeline";
+import { runEriSync, runFullMacroSync } from "@/lib/engine/pipeline";
+import type { SyncRun } from "@/lib/types";
 
 const DEFAULT_INTERVAL_MINUTES = 30;
+const ERI_RETRY_MS = 3 * 60 * 60_000;
 
 const globalTimer = globalThis as typeof globalThis & {
   __macropulseAutoSync?: ReturnType<typeof setInterval>;
 };
+
+/** Earnings revisions are scanned once per weekday. After a failure, the next try waits three hours. */
+export function isEriScanDue(lastRun: SyncRun | undefined, now = new Date()): boolean {
+  if (!lastRun) return true;
+  if (lastRun.status !== "ok") return now.getTime() - Date.parse(lastRun.finishedAt) >= ERI_RETRY_MS;
+  const isWeekend = [0, 6].includes(now.getUTCDay());
+  return !isWeekend && lastRun.finishedAt.slice(0, 10) < now.toISOString().slice(0, 10);
+}
 
 /**
  * Keeps data fresh while the server is running. Checks the age of the last recorded sync on a
@@ -37,7 +47,21 @@ export function startAutoSync(): void {
     }
   }
 
-  globalTimer.__macropulseAutoSync = setInterval(() => void tick(), Math.min(intervalMs, 5 * 60_000));
+  async function tickEri() {
+    try {
+      const [lastRun] = await getRecentSyncRuns(1, "sync-eri");
+      if (!isEriScanDue(lastRun)) return;
+      const { result, error } = await runEriSync();
+      console.log(`[auto-sync] Earnings revisions: ${error ?? `${result?.basketSize} S&P 500 companies`}`);
+    } catch (err) {
+      console.error("[auto-sync] Earnings revisions failed, will retry later:", err);
+    }
+  }
+
+  globalTimer.__macropulseAutoSync = setInterval(() => {
+    void tick();
+    void tickEri();
+  }, Math.min(intervalMs, 5 * 60_000));
   globalTimer.__macropulseAutoSync.unref();
   console.log(`[auto-sync] Checking for new data every ${minutes} minutes`);
 }

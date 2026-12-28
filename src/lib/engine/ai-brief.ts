@@ -72,7 +72,7 @@ export function buildDeterministicBrief(
   const verdictLabel: Record<RegimeSnapshot["verdict"], string> = {
     FAVORABLE: "Favorable macro backdrop for risk assets",
     MIXED: "Constructive but selective macro regime",
-    CAUTIOUS: "Tightening financial conditions warrant caution",
+    CAUTIOUS: "Macro headwinds warrant caution",
     UNFAVORABLE: "Unfavorable macro stress regime — defensive posture advised",
   };
 
@@ -83,6 +83,7 @@ export function buildDeterministicBrief(
   const ffStr = m.fedFundsRate != null ? `${m.fedFundsRate.toFixed(2)}%` : "N/A";
   const realPolStr = m.realPolicyRate != null ? `${m.realPolicyRate >= 0 ? "+" : ""}${m.realPolicyRate.toFixed(2)}%` : "N/A";
   const eriVal = m.eriMa4w ?? m.eriLatest;
+  const singleReading = m.eriWindowReadings === 1;
   const eriStr = eriVal != null ? `${eriVal >= 0 ? "+" : ""}${(eriVal * 100).toFixed(1)}%` : "N/A";
   const m2LvlStr = m.globalRealM2Trillions != null ? `$${m.globalRealM2Trillions.toFixed(2)}T` : "N/A";
   const m2YoYStr = m.globalRealM2YoY != null ? `${m.globalRealM2YoY >= 0 ? "+" : ""}${m.globalRealM2YoY.toFixed(2)}%` : "N/A";
@@ -100,7 +101,7 @@ export function buildDeterministicBrief(
     `The composite 4-pillar macro score stands at ${snapshot.compositeScore}/100 (${snapshot.verdict}). ` +
     `In financial conditions, the 10-year real yield sits at ${ryStr} alongside a US high-yield credit spread of ${hyStr}, ` +
     `while policy rates (${ffStr} effective Fed funds) remain ${m.realPolicyRate != null && m.realPolicyRate > 1.5 ? "restrictive" : "near neutral"} against Core PCE of ${pceStr} and headline CPI of ${cpiStr}.${cbClause}\n\n` +
-    `Corporate earnings momentum shows an Earnings Revision Index of ${eriStr} (${m.eriSource}), while inflation-adjusted Global Real M2 stands at ${m2LvlStr} (${m2YoYStr} YoY).${alertClause}`;
+    `${eriVal != null ? `S&P 500 net earnings revisions ${singleReading ? "stand at" : "average"} ${eriStr} over 4 weeks (${m.eriSource})` : "The first S&P 500 earnings scan has not finished, so earnings count as neutral"}, while inflation-adjusted Global Real M2 stands at ${m2LvlStr} (${m2YoYStr} YoY).${alertClause}`;
 
   const finPillar = snapshot.pillars.find((p) => p.key === "financial_conditions")!;
   const polPillar = snapshot.pillars.find((p) => p.key === "monetary_policy")!;
@@ -124,18 +125,22 @@ export function buildDeterministicBrief(
 
   if (m.globalRealM2YoY != null && m.globalRealM2YoY <= 0.5) {
     keyRisks.push(`Sluggish or contracting Global Real M2 (${m2YoYStr} YoY) removes liquidity support.`);
+  } else if (m.globalRealM2YoY != null && liqPillar.status === "BEARISH") {
+    keyRisks.push(`Global Real M2 is growing more slowly than usual (${m2YoYStr} YoY), so liquidity support is weak.`);
   } else if (m.globalRealM2YoY != null) {
     keyTailwinds.push(`Expanding Global Real M2 (${m2YoYStr} YoY to ${m2LvlStr}) provides a cross-asset liquidity tailwind.`);
   }
 
   if (eriVal != null && eriVal < 0) {
     keyRisks.push(`Negative earnings revision breadth (${eriStr}) reflects downward analyst EPS momentum.`);
-  } else if (eriVal != null) {
+  } else if (eriVal != null && eriVal > 0) {
     keyTailwinds.push(`Positive earnings revision breadth (${eriStr}) confirms resilient corporate profit expectations.`);
   }
 
   if (m.realPolicyRate != null && m.realPolicyRate >= 2.25) {
     keyRisks.push(`Restrictive real Fed policy rate (${realPolStr}) continues to weigh on rate-sensitive sectors.`);
+  } else if (polPillar.status === "BEARISH" && m.corePceYoY != null && m.corePceYoY > 2.5) {
+    keyRisks.push(`Core PCE inflation (${pceStr}) remains well above the 2% target.`);
   }
 
   if (keyRisks.length === 0) keyRisks.push("Watch for sudden credit spread widening above 450 bps or real yield breakouts.");
@@ -173,8 +178,11 @@ export function buildDeterministicBrief(
       {
         pillar: "Earnings Momentum",
         status: eriPillar.status,
-        takeaway: `Consensus 4-week EPS revision breadth sits at ${eriStr}, scoring ${eriPillar.score}/100 for earnings durability.`,
-        citedMetrics: [`ERI Net Breadth: ${eriStr}`, `As of: ${m.eriDate ?? "N/A"}`],
+        takeaway:
+          eriVal != null
+            ? `${eriPillar.history?.[0] ?? `Net earnings revisions were ${eriStr}`}. Earnings scores ${eriPillar.score}/100.`
+            : "The first S&P 500 earnings scan has not finished, so this pillar counts as neutral.",
+        citedMetrics: eriVal != null ? [`Net Revisions: ${eriStr}`, `As of: ${m.eriDate ?? "N/A"}`] : [],
       },
       {
         pillar: "Global Liquidity",
@@ -233,8 +241,10 @@ export async function generateGroundedAiBrief(
         "CRITICAL RULES:",
         "1. Your verdict MUST match the provided deterministic composite verdict exactly.",
         "2. NEVER invent, estimate, or alter any number. Cite ONLY exact numbers from the JSON snapshot.",
-        "3. Explain clearly whether current market conditions are favorable or unfavorable and WHY across all 4 pillars: Financial Conditions (10Y Real Yield + HY Credit Spread), Monetary Policy (Inflation + Fed Rates), Earnings Momentum (Earnings Revision Index), and Global Liquidity (Inflation-Adjusted Global Real M2).",
+        "3. Explain clearly whether current market conditions are favorable or unfavorable and WHY across all 4 pillars: Financial Conditions (10Y Real Yield + HY Credit Spread), Monetary Policy (Inflation + Fed Rates), Earnings Momentum (S&P 500 net earnings revisions), and Global Liquidity (Inflation-Adjusted Global Real M2).",
         "4. Write crisp, sober institutional prose. No exclamation marks, no hype words, no emojis.",
+        "5. Explain scores using the history lines. A ranked score of 50 is typical. Never describe a fixed scale as a historical rank. With only one earnings reading, quote the four-week net breadth without calling it an average of scans.",
+        "6. A tailwind must help markets and a risk must hurt them. High real yields, high inflation, a high real policy rate, wide credit spreads, falling earnings estimates, and slow money growth all hurt. Put each measure, such as real M2, in one list only, and leave neutral ones out. One real tailwind is better than filler.",
       ].join("\n"),
       prompt: `Generate the structured Macro Market Conditions Brief for this live snapshot:\n\n${contextJson}`,
     });

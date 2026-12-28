@@ -12,19 +12,24 @@ import {
   upsertObservations,
 } from "@/db/store";
 import { syncCentralBankM2 } from "@/lib/ingestors/central-banks";
-import { syncEriBreadth } from "@/lib/ingestors/eri";
+import { getEriReadings, syncEriBreadth } from "@/lib/ingestors/eri";
 import { syncAllFredSeries } from "@/lib/ingestors/fred";
 import { buildGlobalRealM2Series } from "@/lib/transforms/global-m2";
 import {
+  compute3mAnnualizedFromIndex,
   computeDeltaObservations,
-  computeRollingAverage,
+  computeRealPolicyRateSeries,
+  computeTrailingAverage,
   computeYoYFromIndex,
+  estimateRealYieldBeforeTips,
+  rankInHistory,
+  type DatedValue,
 } from "@/lib/transforms/inflation";
 import { generateGroundedAiBrief } from "@/lib/engine/ai-brief";
 import { evaluateAlertRule, extractMetricForRule } from "@/lib/engine/alert-evaluator";
 import { scoreMacroRegime } from "@/lib/engine/regime-scorer";
 import { dispatchNotifications } from "@/lib/notifications/dispatcher";
-import type { AlertEvent, MacroMetricsSnapshot, RegimeSnapshot } from "@/lib/types";
+import type { AlertEvent, MacroMetricsSnapshot, Observation, RegimeSnapshot } from "@/lib/types";
 
 let bootstrapPromise: Promise<void> | null = null;
 
@@ -92,9 +97,12 @@ export async function recomputeGlobalM2Observations(): Promise<number> {
   return c1 + c2 + c3;
 }
 
+const toDated = (points: Observation[]): DatedValue[] => points.map((p) => ({ date: p.obsDate, value: p.value }));
+
 export async function computeCurrentMetricsSnapshot(): Promise<MacroMetricsSnapshot> {
   const [
     dfii10,
+    dgs10,
     hyOas,
     cpiIdx,
     pceIdx,
@@ -108,6 +116,7 @@ export async function computeCurrentMetricsSnapshot(): Promise<MacroMetricsSnaps
     seriesMeta,
   ] = await Promise.all([
     getObservations("DFII10"),
+    getObservations("DGS10"),
     getObservations("BAMLH0A0HYM2"),
     getObservations("CPIAUCSL"),
     getObservations("PCEPILFE"),
@@ -115,7 +124,7 @@ export async function computeCurrentMetricsSnapshot(): Promise<MacroMetricsSnaps
     getObservations("DFF"),
     getObservations("DFEDTARU"),
     getObservations("DFEDTARL"),
-    getObservations("ERI_US"),
+    getEriReadings(),
     getObservations("GLOBAL_REAL_M2"),
     getObservations("GLOBAL_NOMINAL_M2"),
     getAllSeriesMeta(),
@@ -133,7 +142,7 @@ export async function computeCurrentMetricsSnapshot(): Promise<MacroMetricsSnaps
   const lastTarU = tarU[tarU.length - 1] ?? null;
   const lastTarL = tarL[tarL.length - 1] ?? null;
   const lastEri = eriObs[eriObs.length - 1] ?? null;
-  const eriMaSeries = computeRollingAverage(eriObs, 4);
+  const eriMaSeries = computeTrailingAverage(eriObs, 28);
   const lastEriMa = eriMaSeries[eriMaSeries.length - 1] ?? null;
   const lastRealM2 = globalRealM2[globalRealM2.length - 1] ?? null;
   const lastNomM2 = globalNominalM2[globalNominalM2.length - 1] ?? null;
@@ -145,18 +154,26 @@ export async function computeCurrentMetricsSnapshot(): Promise<MacroMetricsSnaps
   const m2YoYSeries = computeYoYFromIndex(globalRealM2);
   const lastM2YoY = m2YoYSeries[m2YoYSeries.length - 1] ?? null;
 
-  let globalRealM2Ann3m: number | null = null;
-  if (globalRealM2.length >= 4) {
-    const cur = globalRealM2[globalRealM2.length - 1].value;
-    const prev3 = globalRealM2[globalRealM2.length - 4].value;
-    if (prev3 > 0) {
-      globalRealM2Ann3m = Number(((Math.pow(cur / prev3, 4) - 1) * 100).toFixed(2));
-    }
-  }
+  const m2Ann3mSeries = compute3mAnnualizedFromIndex(globalRealM2);
+  const lastM2Ann3m = m2Ann3mSeries[m2Ann3mSeries.length - 1] ?? null;
 
   const refInflation = lastPceYoY?.value ?? lastCpiYoY?.value ?? null;
   const realPolicyRate =
     lastDff != null && refInflation != null ? Number((lastDff.value - refInflation).toFixed(2)) : null;
+
+  // Full history of each scored input, so the scores can compare today with the past
+  const inflationSeries = pceYoYSeries.length > 0 ? pceYoYSeries : cpiYoYSeries;
+  const history: MacroMetricsSnapshot["history"] = {
+    hySpread: rankInHistory(toDated(hyOas)),
+    realYield10y: rankInHistory([...estimateRealYieldBeforeTips(dgs10, cpiYoYSeries), ...toDated(dfii10)]),
+    realM2YoY: rankInHistory(m2YoYSeries),
+    realM2Ann3m: rankInHistory(m2Ann3mSeries),
+    inflationGap: rankInHistory(
+      inflationSeries.map((p) => ({ date: p.date, value: Number(Math.abs(p.value - 2).toFixed(3)) })),
+    ),
+    realPolicyRate: rankInHistory(computeRealPolicyRateSeries(dff, inflationSeries)),
+    earningsRevisions: rankInHistory(eriMaSeries),
+  };
 
   const breakdownMeta = (lastRealM2?.metadata as { breakdown?: Record<string, number> } | null)?.breakdown;
   const eriMeta = seriesMeta.find((s) => s.id === "ERI_US");
@@ -183,11 +200,12 @@ export async function computeCurrentMetricsSnapshot(): Promise<MacroMetricsSnaps
     eriLatest: lastEri ? Number(lastEri.value.toFixed(4)) : null,
     eriMa4w: lastEriMa ? Number(lastEriMa.value.toFixed(4)) : null,
     eriDate: lastEri?.obsDate ?? null,
-    eriSource: eriMeta?.source ?? "Consensus EPS Breadth",
+    eriSource: typeof lastEri?.metadata?.source === "string" ? lastEri.metadata.source : (eriMeta?.source ?? "Consensus EPS Breadth"),
+    eriWindowReadings: lastEriMa?.count ?? 0,
     globalRealM2Trillions: lastRealM2 ? Number(lastRealM2.value.toFixed(2)) : null,
     globalNominalM2Trillions: lastNomM2 ? Number(lastNomM2.value.toFixed(2)) : null,
     globalRealM2YoY: lastM2YoY ? Number(lastM2YoY.value.toFixed(2)) : null,
-    globalRealM2Ann3m,
+    globalRealM2Ann3m: lastM2Ann3m ? Number(lastM2Ann3m.value.toFixed(2)) : null,
     globalM2Date: lastRealM2?.obsDate ?? null,
     globalM2Breakdown: {
       us: breakdownMeta?.us ?? null,
@@ -198,6 +216,7 @@ export async function computeCurrentMetricsSnapshot(): Promise<MacroMetricsSnaps
     },
     circuitBreakerActive: false,
     circuitBreakerReason: null,
+    history,
   };
 }
 
@@ -281,6 +300,7 @@ type MacroSyncResult = { rowsUpserted: number; errors: Record<string, string> };
 // Shared through globalThis because Next.js bundles the auto-sync timer and API routes separately
 const globalSync = globalThis as typeof globalThis & {
   __macropulseSyncInFlight?: Promise<MacroSyncResult>;
+  __macropulseEriSyncInFlight?: ReturnType<typeof syncEriBreadth>;
 };
 
 /** Runs a full sync, or joins the one already running so rules are never evaluated twice at once. */
@@ -291,22 +311,37 @@ export function runFullMacroSync(): Promise<MacroSyncResult> {
   return globalSync.__macropulseSyncInFlight;
 }
 
+/** Scans earnings revisions for every S&P 500 company, then rescores. Takes about 4 minutes, so it runs once a day. */
+export function runEriSync(): ReturnType<typeof syncEriBreadth> {
+  globalSync.__macropulseEriSyncInFlight ??= performEriSync().finally(() => {
+    globalSync.__macropulseEriSyncInFlight = undefined;
+  });
+  return globalSync.__macropulseEriSyncInFlight;
+}
+
+async function performEriSync(): ReturnType<typeof syncEriBreadth> {
+  const startedAt = new Date().toISOString();
+  const res = await syncEriBreadth();
+  await recordSyncRun({
+    jobName: "sync-eri",
+    status: res.error ? "error" : "ok",
+    rowsUpserted: res.result ? 1 : 0,
+    errorMessage: res.error,
+    startedAt,
+    finishedAt: new Date().toISOString(),
+  });
+  if (!res.error) await runRegimeAlertsAndBrief({ forceAiRefresh: true }); // the brief quotes this once-a-day number
+  return res;
+}
+
 async function performFullMacroSync(): Promise<MacroSyncResult> {
   const startedAt = new Date().toISOString();
-  const [fredRes, cbRes, eriRes] = await Promise.all([
-    syncAllFredSeries("1997-01-01"),
-    syncCentralBankM2(),
-    syncEriBreadth(),
-  ]);
+  const [fredRes, cbRes] = await Promise.all([syncAllFredSeries("1997-01-01"), syncCentralBankM2()]);
 
   const m2Rows = await recomputeGlobalM2Observations();
-  const rowsUpserted = fredRes.totalRows + cbRes.totalRows + m2Rows + (eriRes.result ? 1 : 0);
+  const rowsUpserted = fredRes.totalRows + cbRes.totalRows + m2Rows;
 
-  const errors: Record<string, string> = {
-    ...fredRes.errors,
-    ...cbRes.errors,
-    ...(eriRes.error ? { ERI_US: eriRes.error } : {}),
-  };
+  const errors: Record<string, string> = { ...fredRes.errors, ...cbRes.errors };
 
   const errKeys = Object.keys(errors);
   await recordSyncRun({

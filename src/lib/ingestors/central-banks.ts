@@ -89,8 +89,16 @@ export async function fetchChinaM2(startYm = "1997-01"): Promise<ParsedPoint[]> 
     .map(([ym, value]) => ({ obsDate: `${ym}-01`, value }));
 }
 
-// Japan M2 Average Amounts Outstanding (100 Million JPY) via official BOJ Time-Series REST API
+// Japan M2 Average Amounts Outstanding (100 Million JPY) via official BOJ Time-Series REST API.
+// The BOJ series starts in 2003-04. Earlier months come from FRED's copy of it (MYAGM2JPM189N, single JPY / 1e8).
 export async function fetchJapanM2(startDate = "199701"): Promise<ParsedPoint[]> {
+  let legacy: ParsedPoint[] = [];
+  try {
+    legacy = await fetchFredSeries("MYAGM2JPM189N", `${startDate.slice(0, 4)}-${startDate.slice(4, 6)}-01`);
+  } catch {
+    // Proceed with the BOJ series alone if the archive is unreachable
+  }
+
   const url = `https://www.stat-search.boj.or.jp/api/v1/getDataCode?format=json&lang=en&db=MD02&code=MAM1NAM2M2MO&startDate=${startDate}`;
   const res = await fetch(url, {
     headers: { "User-Agent": "MacroPulse/1.0", Accept: "application/json" },
@@ -127,7 +135,12 @@ export async function fetchJapanM2(startDate = "199701"): Promise<ParsedPoint[]>
       });
     }
   }
-  return pts;
+  if (pts.length === 0) return pts;
+
+  const earlier = legacy
+    .filter((p) => p.obsDate < pts[0].obsDate)
+    .map((p) => ({ obsDate: p.obsDate, value: Number((p.value / 1e8).toFixed(2)) }));
+  return [...earlier, ...pts];
 }
 
 // UK M4 Monthly Broad Money Stock (Millions GBP) via official Bank of England IADB CSV API

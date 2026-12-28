@@ -19,7 +19,7 @@ import type {
 } from "@/lib/types";
 
 interface SqliteStatement {
-  run: (...args: unknown[]) => { lastInsertRowid?: number | bigint };
+  run: (...args: unknown[]) => { lastInsertRowid?: number | bigint; changes: number | bigint };
   get: (...args: unknown[]) => Record<string, unknown> | undefined;
   all: (...args: unknown[]) => Array<Record<string, unknown>>;
 }
@@ -243,7 +243,7 @@ export async function ensureDbReady(): Promise<void> {
           await pool.query(
             `INSERT INTO series_meta (id, name, source, frequency, unit)
              VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (id) DO NOTHING`,
+             ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name`,
             [meta.id, meta.name, meta.source, meta.frequency, meta.unit],
           );
         }
@@ -271,7 +271,8 @@ export async function ensureDbReady(): Promise<void> {
         const db = getSqlite();
         db.exec(SQLITE_SCHEMA_SQL);
         const insMeta = db.prepare(
-          `INSERT OR IGNORE INTO series_meta (id, name, source, frequency, unit) VALUES (?, ?, ?, ?, ?)`,
+          `INSERT INTO series_meta (id, name, source, frequency, unit) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (id) DO UPDATE SET name = excluded.name`,
         );
         for (const meta of DEFAULT_SERIES_META) {
           insMeta.run(meta.id, meta.name, meta.source, meta.frequency, meta.unit);
@@ -305,8 +306,10 @@ export async function upsertObservations(
   seriesId: string,
   points: Array<{ obsDate: string; value: number; metadata?: Record<string, unknown> | null }>,
   metaUpdate?: { status?: "ok" | "stale" | "error"; errorMessage?: string | null; source?: string },
+  onConflict: "update" | "skip" = "update",
 ): Promise<number> {
   await ensureDbReady();
+  let written = 0;
   const valid = points.filter((p) => Number.isFinite(p.value) && /^\d{4}-\d{2}-\d{2}$/.test(p.obsDate));
   const nowIso = new Date().toISOString();
   const latestObsDate =
@@ -327,18 +330,23 @@ export async function upsertObservations(
           placeholders.push(`($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}::jsonb, NOW())`);
           values.push(seriesId, p.obsDate, p.value, p.metadata ? JSON.stringify(p.metadata) : null);
         });
-        await client.query(
+        const result = await client.query(
           `INSERT INTO observations (series_id, obs_date, value, metadata, updated_at)
            VALUES ${placeholders.join(",")}
-           ON CONFLICT (series_id, obs_date)
-           DO UPDATE SET value = EXCLUDED.value, metadata = COALESCE(EXCLUDED.metadata, observations.metadata), updated_at = NOW()`,
+           ON CONFLICT (series_id, obs_date) DO ${onConflict === "skip" ? "NOTHING" :
+             "UPDATE SET value = EXCLUDED.value, metadata = COALESCE(EXCLUDED.metadata, observations.metadata), updated_at = NOW()"}`,
           values,
         );
+        written += result.rowCount ?? 0;
+      }
+      if (onConflict === "skip" && !written) {
+        await client.query("COMMIT");
+        return 0;
       }
       await client.query(
         `UPDATE series_meta
          SET last_synced_at = $2,
-             latest_obs_date = COALESCE($3, latest_obs_date),
+             latest_obs_date = GREATEST($3, latest_obs_date),
              status = COALESCE($4, status),
              error_message = $5,
              source = COALESCE($6, source)
@@ -366,23 +374,28 @@ export async function upsertObservations(
       const stmt = db.prepare(
         `INSERT INTO observations (series_id, obs_date, value, metadata, updated_at)
          VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (series_id, obs_date)
-         DO UPDATE SET value = excluded.value, metadata = COALESCE(excluded.metadata, observations.metadata), updated_at = excluded.updated_at`,
+         ON CONFLICT (series_id, obs_date) DO ${onConflict === "skip" ? "NOTHING" :
+           "UPDATE SET value = excluded.value, metadata = COALESCE(excluded.metadata, observations.metadata), updated_at = excluded.updated_at"}`,
       );
       for (const p of valid) {
-        stmt.run(seriesId, p.obsDate, p.value, p.metadata ? JSON.stringify(p.metadata) : null, nowIso);
+        const result = stmt.run(seriesId, p.obsDate, p.value, p.metadata ? JSON.stringify(p.metadata) : null, nowIso);
+        written += Number(result.changes);
+      }
+      if (onConflict === "skip" && !written) {
+        db.exec("COMMIT");
+        return 0;
       }
       db.prepare(
         `UPDATE series_meta
          SET last_synced_at = ?,
-             latest_obs_date = COALESCE(?, latest_obs_date),
+             latest_obs_date = (SELECT MAX(obs_date) FROM observations WHERE series_id = ?),
              status = COALESCE(?, status),
              error_message = ?,
              source = COALESCE(?, source)
          WHERE id = ?`,
       ).run(
         nowIso,
-        latestObsDate,
+        seriesId,
         metaUpdate?.status ?? (valid.length > 0 ? "ok" : null),
         metaUpdate?.errorMessage ?? null,
         metaUpdate?.source ?? null,
@@ -395,7 +408,7 @@ export async function upsertObservations(
     }
   }
 
-  return valid.length;
+  return written;
 }
 
 export async function markSeriesError(seriesId: string, errorMessage: string): Promise<void> {
@@ -787,10 +800,14 @@ export async function recordSyncRun(run: Omit<SyncRun, "id">): Promise<void> {
   }
 }
 
-export async function getRecentSyncRuns(limit = 20): Promise<SyncRun[]> {
+export async function getRecentSyncRuns(limit = 20, jobName?: string): Promise<SyncRun[]> {
   await ensureDbReady();
-  const sql = `SELECT * FROM sync_runs ORDER BY id DESC LIMIT ${Math.min(100, Math.max(1, limit))}`;
-  const rows = isPostgres() ? (await getPgPool().query(sql)).rows : getSqlite().prepare(sql).all();
+  const where = jobName ? `WHERE job_name = ${isPostgres() ? "$1" : "?"}` : "";
+  const sql = `SELECT * FROM sync_runs ${where} ORDER BY id DESC LIMIT ${Math.min(100, Math.max(1, limit))}`;
+  const params = jobName ? [jobName] : [];
+  const rows = isPostgres()
+    ? (await getPgPool().query(sql, params)).rows
+    : getSqlite().prepare(sql).all(...params);
   return rows.map((r) => ({
     id: Number(r.id),
     jobName: String(r.job_name),

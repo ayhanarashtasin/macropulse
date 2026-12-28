@@ -2,10 +2,12 @@
 
 import { useId, useMemo, useState } from "react";
 import type * as echarts from "echarts";
-import { Upload, X } from "lucide-react";
+import { Upload } from "lucide-react";
 import type { DashboardPayload } from "@/lib/dashboard-data";
 import { EChartCanvas, useCompactChartWidth } from "@/components/charts/echart-canvas";
-import { Button, IconButton, SegmentedToggle, signed, ToggleButton } from "@/components/ui";
+import { Button, SegmentedToggle, signed, ToggleButton } from "@/components/ui";
+import { EarningsImport, SectorCoverage } from "@/components/charts/earnings-details";
+import archive from "@/lib/forecast-archive.json";
 
 type ThemeName = "dark" | "light";
 
@@ -69,15 +71,22 @@ function tooltipBase(t: ChartTheme) {
   };
 }
 
-function legendBase(t: ChartTheme) {
+// Tapping a label hides or shows its line. Phones get rows of two taller labels, so none is cut off or hard to tap.
+function legendBase(t: ChartTheme, compact: boolean, names: string[] = []) {
+  const base = { top: 0, left: 0, right: 0, icon: "roundRect", itemWidth: 14, itemHeight: 3 };
+  if (compact) {
+    return {
+      ...base,
+      type: "plain" as const,
+      padding: [0, 5],
+      itemGap: 10,
+      textStyle: { color: t.text, fontSize: 12, lineHeight: 24 },
+      data: names.length > 2 ? [...names.slice(0, 2), "\n", ...names.slice(2)] : undefined,
+    };
+  }
   return {
+    ...base,
     type: "scroll" as const,
-    top: 0,
-    left: 0,
-    right: 0,
-    icon: "roundRect",
-    itemWidth: 14,
-    itemHeight: 3,
     itemGap: 16,
     textStyle: { color: t.text, fontSize: 12 },
     pageTextStyle: { color: t.muted },
@@ -88,8 +97,15 @@ function legendBase(t: ChartTheme) {
 
 function zoomBase(t: ChartTheme, compact: boolean): echarts.DataZoomComponentOption[] {
   return [
-    // Never hijack page scroll; hold Ctrl to wheel-zoom
-    { type: "inside", start: 0, end: 100, zoomOnMouseWheel: "ctrl", moveOnMouseWheel: false },
+    // Never hijack page scroll; hold Ctrl to wheel-zoom. EChartCanvas does the other half of this.
+    {
+      type: "inside",
+      start: 0,
+      end: 100,
+      zoomOnMouseWheel: "ctrl",
+      moveOnMouseWheel: false,
+      preventDefaultMouseMove: false,
+    },
     {
       type: "slider",
       height: compact ? 14 : 16,
@@ -167,6 +183,7 @@ function ChartCard({
   source,
   asOf,
   isEmpty,
+  emptyText = "No data for this time range yet.",
   children,
 }: {
   id: string;
@@ -174,13 +191,14 @@ function ChartCard({
   subtitle: string;
   latest: Array<{ label: string; value: string }>;
   controls: React.ReactNode;
-  source: string;
+  source: React.ReactNode;
   asOf: string | null;
   isEmpty: boolean;
+  emptyText?: string;
   children: React.ReactNode;
 }) {
   return (
-    <section id={id} className="panel flex min-w-0 scroll-mt-20 flex-col p-4 sm:p-5">
+    <section id={id} className="panel flex min-w-0 flex-col p-4 sm:p-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
         <div className="min-w-0 flex-1">
           <h3 className="text-base font-semibold tracking-tight">{title}</h3>
@@ -198,8 +216,8 @@ function ChartCard({
       <div className="mt-3 flex flex-wrap items-center gap-2">{controls}</div>
       <div className="mt-4">
         {isEmpty ? (
-          <p className="flex h-[270px] items-center justify-center text-sm text-fg-3 sm:h-[320px]">
-            No data for this time range yet.
+          <p className="flex h-[270px] items-center justify-center text-balance text-center text-sm text-fg-3 sm:h-[320px]">
+            {emptyText}
           </p>
         ) : (
           children
@@ -223,18 +241,20 @@ function ChartCard({
 // =============================================================================
 export function RealYieldHyChart({
   data,
+  archiveUrl,
   theme,
-  expanded = false,
 }: {
   data: DashboardPayload["charts"]["realYieldVsHy"];
+  archiveUrl: string | null;
   theme: ThemeName;
-  expanded?: boolean;
 }) {
   const [showStressBand, setShowStressBand] = useState(true);
   const [showBaaSpread, setShowBaaSpread] = useState(true);
   const { compact, handleWidth } = useCompactChartWidth();
   const t = CHART_THEMES[theme];
-  const latest = data[data.length - 1];
+  const firstHy = data.find((d) => d.hySpreadBps != null);
+  const latestHy = data.findLast((d) => d.hySpreadBps != null);
+  const latestYield = data.findLast((d) => d.realYield10y != null);
   const hasPre2003 = useMemo(() => data.some((d) => d.estRealYield10y != null), [data]);
   const hasPre2023 = useMemo(() => data.some((d) => d.date < "2023-12-01" && d.baaSpreadBps != null), [data]);
 
@@ -291,7 +311,7 @@ export function RealYieldHyChart({
             silent: true,
             itemStyle: { color: t.stress },
             label: { color: t.neg, fontSize: 11, position: "insideTopLeft" },
-            data: [[{ name: compact ? "Stress >500 bps" : "Credit stress, spread over 500 bps", yAxis: 500 }, { yAxis: 2200 }]],
+            data: [[{ name: compact ? ">500 bps" : "Stress >500 bps", yAxis: 500 }, {}]],
           }
         : undefined,
     });
@@ -312,9 +332,9 @@ export function RealYieldHyChart({
 
     return {
       animationDuration: 300,
-      grid: { left: compact ? 40 : 46, right: compact ? 40 : 46, top: 58, bottom: 52 },
+      grid: { left: compact ? 40 : 46, right: compact ? 40 : 46, top: compact ? 84 : 58, bottom: 52 },
       tooltip: tooltipBase(t),
-      legend: legendBase(t),
+      legend: legendBase(t, compact, series.map((s) => String(s.name))),
       dataZoom: zoomBase(t, compact),
       xAxis: dateAxis(t, data.map((d) => d.date), { daily: true, compact }),
       yAxis: [
@@ -339,8 +359,8 @@ export function RealYieldHyChart({
     };
   }, [compact, data, hasPre2003, hasPre2023, showBaaSpread, showStressBand, t]);
 
-  const yieldText = latest?.realYield10y != null ? `${latest.realYield10y.toFixed(2)}%` : "—";
-  const spreadText = latest?.hySpreadBps != null ? `${latest.hySpreadBps} bps` : "—";
+  const yieldText = latestYield?.realYield10y != null ? `${latestYield.realYield10y.toFixed(2)}%` : "—";
+  const spreadText = latestHy ? `${latestHy.hySpreadBps} bps` : "—";
 
   return (
     <ChartCard
@@ -364,19 +384,38 @@ export function RealYieldHyChart({
         </>
       }
       source={
-        hasPre2003
-          ? "FRED DFII10 (2003+), DGS10−CPI est. (pre-2003), BAMLH0A0HYM2 (3Y), BAA10Y (1997+)"
-          : showBaaSpread && hasPre2023
-            ? "FRED DFII10, BAMLH0A0HYM2 (ICE BofA 3Y), BAA10Y (Moody's)"
-            : "FRED DFII10 (H.15), BAMLH0A0HYM2 (ICE BofA)"
+        <>
+          <a
+            className="underline underline-offset-2 hover:text-fg"
+            href="https://fred.stlouisfed.org/series/BAMLH0A0HYM2"
+            target="_blank"
+            rel="noreferrer"
+          >
+            ICE BofA US HY OAS via FRED (BAMLH0A0HYM2)
+          </a>
+          {archiveUrl && (
+            <>
+              {" · "}
+              <a className="whitespace-nowrap underline underline-offset-2 hover:text-fg" href={archiveUrl} target="_blank" rel="noreferrer">
+                2025 archive
+              </a>
+            </>
+          )}
+          {firstHy && latestHy ? ` · ${firstHy.date} to ${latestHy.date}` : " · No HY readings in this range"}
+          <br />
+          Real yield · FRED DFII10
+          {latestYield && ` through ${latestYield.date}`}
+          {hasPre2003 && " · Pre-2003 estimate from DGS10 − CPI"}
+          {showBaaSpread && hasPre2023 && " · Moody’s Baa spread (BAA10Y)"}
+        </>
       }
-      asOf={latest?.date ?? null}
+      asOf={null}
       isEmpty={data.length === 0}
     >
       <EChartCanvas
         option={option}
         onWidthChange={handleWidth}
-        heightClassName={expanded ? "h-[300px] sm:h-[400px]" : "h-[270px] sm:h-[320px]"}
+        heightClassName="h-[296px] sm:h-[320px]"
         label={`Line chart of the 10-year real yield and credit spreads. Latest: ${yieldText} real yield, ${spreadText} HY spread.`}
       />
     </ChartCard>
@@ -389,14 +428,11 @@ export function RealYieldHyChart({
 export function InflationFedChart({
   data,
   theme,
-  expanded = false,
 }: {
   data: DashboardPayload["charts"]["inflationVsFed"];
   theme: ThemeName;
-  expanded?: boolean;
 }) {
   const [mode, setMode] = useState<"rates" | "real_policy">("rates");
-  const [showBreakeven, setShowBreakeven] = useState(true);
   const { compact, handleWidth } = useCompactChartWidth();
   const t = CHART_THEMES[theme];
   const latest = data[data.length - 1];
@@ -463,20 +499,16 @@ export function InflationFedChart({
           data: [{ yAxis: 2.0 }],
         },
       }),
+      line("10Y breakeven", data.map((d) => d.breakeven10y), t.teal, {
+        lineStyle: { width: 1.6, color: t.teal },
+      }),
     ];
-    if (showBreakeven) {
-      series.push(
-        line("10Y breakeven", data.map((d) => d.breakeven10y), t.teal, {
-          lineStyle: { width: 1.6, color: t.teal },
-        }),
-      );
-    }
 
     return {
       animationDuration: 300,
-      grid: { left: compact ? 40 : 46, right: 14, top: 58, bottom: 52 },
+      grid: { left: compact ? 40 : 46, right: 14, top: compact ? 84 : 58, bottom: 52 },
       tooltip: { ...tooltipBase(t), ...pctTooltip },
-      legend: legendBase(t),
+      legend: legendBase(t, compact, series.map((s) => String(s.name))),
       dataZoom: zoomBase(t, compact),
       xAxis: dateAxis(t, dates, { compact }),
       yAxis: {
@@ -488,7 +520,7 @@ export function InflationFedChart({
       },
       series,
     };
-  }, [compact, data, mode, showBreakeven, t]);
+  }, [compact, data, mode, t]);
 
   const fedText = latest?.fedFunds != null ? `${latest.fedFunds.toFixed(2)}%` : "—";
   const realText = signed(latest?.realPolicyRate, 2, "%");
@@ -503,22 +535,15 @@ export function InflationFedChart({
         { label: "Real policy rate", value: realText },
       ]}
       controls={
-        <>
-          <SegmentedToggle
-            label="Inflation chart view"
-            value={mode}
-            onChange={setMode}
-            options={[
-              { id: "rates", label: "Rates" },
-              { id: "real_policy", label: "Real policy gap" },
-            ]}
-          />
-          {mode === "rates" && (
-            <ToggleButton pressed={showBreakeven} onToggle={() => setShowBreakeven((v) => !v)}>
-              10Y breakeven
-            </ToggleButton>
-          )}
-        </>
+        <SegmentedToggle
+          label="Inflation chart view"
+          value={mode}
+          onChange={setMode}
+          options={[
+            { id: "rates", label: "Rates" },
+            { id: "real_policy", label: "Real policy gap" },
+          ]}
+        />
       }
       source="FRED DFF, CPIAUCSL, PCEPILFE, T10YIE"
       asOf={latest ? formatDate(latest.date) : null}
@@ -527,7 +552,7 @@ export function InflationFedChart({
       <EChartCanvas
         option={option}
         onWidthChange={handleWidth}
-        heightClassName={expanded ? "h-[300px] sm:h-[400px]" : "h-[270px] sm:h-[320px]"}
+        heightClassName="h-[296px] sm:h-[320px]"
         label={
           mode === "rates"
             ? `Line chart of inflation measures and the Fed funds rate. Latest Fed funds: ${fedText}.`
@@ -539,71 +564,79 @@ export function InflationFedChart({
 }
 
 // =============================================================================
-// CHART 3: Citi-Methodology Earnings Revision Index (ERI)
+// CHART 3: S&P 500 earnings revisions by sector
 // =============================================================================
+
+// Full sector names do not fit beside the bars on phones
+const SHORT_SECTOR_NAMES: Record<string, string> = {
+  "Communication Services": "Comm. Services",
+  "Consumer Discretionary": "Consumer Disc.",
+  "Information Technology": "Technology",
+};
+
+// Open Source Asset Pricing, CC BY 4.0. This archive describes forecast activity, not the scored ERI.
+const archiveLatest = archive[archive.length - 1];
+const activityShare = (month: typeof archiveLatest) => Number((100 * month.changed / month.total).toFixed(1));
+
 export function EriChart({
   data,
   theme,
   onImported,
-  expanded = false,
 }: {
   data: DashboardPayload["charts"]["eri"];
   theme: ThemeName;
   onImported: () => void;
-  expanded?: boolean;
 }) {
-  const hasMultiPointHistory = data.history.length >= 6;
-  const [view, setView] = useState<"sectors" | "history">(hasMultiPointHistory ? "history" : "sectors");
+  const [view, setView] = useState<"sectors" | "history" | "archive">("sectors");
   const [showImport, setShowImport] = useState(false);
-  const [csvText, setCsvText] = useState("");
-  const [importing, setImporting] = useState(false);
-  const [importStatus, setImportStatus] = useState<string | null>(null);
   const importId = useId();
   const { compact, handleWidth } = useCompactChartWidth();
-
   const t = CHART_THEMES[theme];
   const meta = data.latestMeta;
-  const latest = data.history[data.history.length - 1];
-  const hasSectors = (meta?.sectors?.length ?? 0) > 0;
-
-  async function handleCsvImport() {
-    if (!csvText.trim()) {
-      setImportStatus("Paste at least one date,value row first.");
-      return;
-    }
-    setImporting(true);
-    setImportStatus(null);
-    try {
-      const res = await fetch("/api/eri/import", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ csv: csvText }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setImportStatus(json.error || "Import failed. Check the rows and try again.");
-      } else {
-        setImportStatus(`Imported ${json.rowsImported} rows.`);
-        setCsvText("");
-        setView("history");
-        onImported();
-        setTimeout(() => setShowImport(false), 900);
-      }
-    } catch {
-      setImportStatus("Network error. Check your connection and try again.");
-    } finally {
-      setImporting(false);
-    }
-  }
+  const latest = data.history.at(-1);
+  const showSectors = view === "sectors";
+  const showArchive = view === "archive";
+  const hasData = showArchive || (showSectors ? !!meta?.sectors?.length : !!latest);
+  const unavailable = (meta?.universeSize ?? 0) - (meta?.basketSize ?? 0);
 
   const option = useMemo<echarts.EChartsOption>(() => {
     const sectors = meta?.sectors ?? [];
-
-    if (view === "sectors" && sectors.length > 0) {
-      const ordered = [...sectors].reverse();
+    if (showArchive) {
       return {
         animationDuration: 300,
-        grid: { left: compact ? 104 : 122, right: compact ? 38 : 44, top: 8, bottom: 28 },
+        grid: { left: 42, right: 18, top: 16, bottom: 54 },
+        tooltip: {
+          ...tooltipBase(t),
+          formatter: (params: unknown) => {
+            const point = (Array.isArray(params) ? params[0] : params) as { dataIndex?: number };
+            const m = archive[point?.dataIndex ?? 0];
+            return `<b>${formatDate(m.date)}</b><br/>${activityShare(m)}% changed<br/>${m.changed.toLocaleString("en-US")} of ${m.total.toLocaleString("en-US")} stocks`;
+          },
+        },
+        xAxis: dateAxis(t, archive.map((m) => m.date), { compact }),
+        yAxis: {
+          type: "value", min: 0, max: 100,
+          axisLabel: { color: t.muted, formatter: "{value}%" },
+          splitLine: { lineStyle: { color: t.grid } },
+        },
+        dataZoom: zoomBase(t, compact),
+        series: [{
+          type: "line", name: "Forecasts changed", showSymbol: false,
+          data: archive.map(activityShare),
+          itemStyle: { color: t.violet }, lineStyle: { width: 1.6, color: t.violet },
+          areaStyle: { color: t.violet, opacity: 0.08 },
+        }],
+      };
+    }
+
+    if (showSectors) {
+      const ordered = [...sectors].reverse();
+      const widest = Math.max(...ordered.map((s) => Math.abs(s.eri * 100)));
+      const limit = Math.min(100, Math.max(20, Math.ceil(widest / 20) * 20));
+      const fontSize = compact ? 11 : 12;
+      return {
+        animationDuration: 300,
+        grid: { left: compact ? 100 : 158, right: compact ? 42 : 50, top: 4, bottom: 28 },
         tooltip: {
           ...tooltipBase(t),
           axisPointer: { type: "shadow" },
@@ -613,7 +646,8 @@ export function EriChart({
             if (!s) return "";
             return `
               <div style="font-weight:600;margin-bottom:4px">${s.sector}</div>
-              <div>Net breadth: <b>${signed(s.eri * 100, 0, "%")}</b></div>
+              <div>Net <b>${signed(s.eri * 100, 1, "%")}</b> · ${s.total}${s.symbols ? " of " + (s.total + s.symbols.unavailable.length) : ""} covered</div>
+              ${s.symbols?.unavailable.length ? `<div>Unavailable · ${s.symbols.unavailable.join(", ")}</div>` : ""}
               <div>Companies: ${s.upCompanies} up, ${s.downCompanies} down, ${s.flatCompanies} flat</div>
               <div>Analyst revisions: ${s.totalUpRevs} up, ${s.totalDownRevs} down</div>
             `;
@@ -621,19 +655,35 @@ export function EriChart({
         },
         xAxis: {
           type: "value",
-          min: -100,
-          max: 100,
-          splitNumber: compact ? 4 : 4,
-          axisLabel: { color: t.muted, fontSize: compact ? 11 : 12, formatter: "{value}%" },
+          min: -limit,
+          max: limit,
+          interval: limit / 2,
+          axisLabel: {
+            color: t.muted,
+            fontSize,
+            // Five labels run into each other on a small phone, so only the ends and zero are named there
+            formatter: (v: number) => (compact && v !== 0 && Math.abs(v) < limit ? "" : signed(v, 0, "%")),
+          },
           splitLine: { lineStyle: { color: t.grid } },
         },
-        yAxis: {
-          type: "category",
-          data: ordered.map((s) => s.sector),
-          axisLine: { show: false },
-          axisTick: { show: false },
-          axisLabel: { color: t.text, fontSize: compact ? 11 : 12 },
-        },
+        yAxis: [
+          {
+            type: "category",
+            data: ordered.map((s) => (compact ? (SHORT_SECTOR_NAMES[s.sector] ?? s.sector) : s.sector)),
+            axisLine: { show: false },
+            axisTick: { show: false },
+            axisLabel: { color: t.text, fontSize, interval: 0 },
+          },
+          // Values in one column on the right, so a long bar can never run into its number
+          {
+            type: "category",
+            position: "right",
+            data: ordered.map((s) => signed(s.eri * 100, 0, "%")),
+            axisLine: { show: false },
+            axisTick: { show: false },
+            axisLabel: { color: t.text, fontSize, interval: 0, align: "right", margin: compact ? 40 : 46 },
+          },
+        ],
         series: [
           {
             name: "Net breadth",
@@ -641,14 +691,7 @@ export function EriChart({
             barMaxWidth: 14,
             data: ordered.map((s) => ({
               value: Number((s.eri * 100).toFixed(1)),
-              itemStyle: { color: s.eri >= 0 ? t.pos : t.neg, borderRadius: s.eri >= 0 ? [0, 3, 3, 0] : [3, 0, 0, 3] },
-              label: {
-                show: true,
-                position: "right" as const,
-                color: s.eri === 0 ? t.muted : t.text,
-                fontSize: compact ? 11 : 12,
-                formatter: signed(s.eri * 100, 0, "%"),
-              },
+              itemStyle: { color: s.eri >= 0 ? t.pos : t.neg, borderRadius: s.eri >= 0 ? [0, 4, 4, 0] : [4, 0, 0, 4] },
             })),
             markLine: {
               silent: true,
@@ -662,6 +705,15 @@ export function EriChart({
       };
     }
 
+    const averages = data.history.map((d) => d.ma4w);
+    const averageSeries: echarts.LineSeriesOption[] = averages.some((v) => v != null) ? [{
+      name: "4-week average",
+      type: "line",
+      data: averages,
+      showSymbol: data.history.length < 15,
+      lineStyle: { width: 2, color: t.blue },
+      itemStyle: { color: t.blue },
+    }] : [];
     return {
       animationDuration: 300,
       grid: { left: compact ? 42 : 48, right: 16, top: 42, bottom: 32 },
@@ -669,7 +721,7 @@ export function EriChart({
         ...tooltipBase(t),
         valueFormatter: (v) => (typeof v === "number" ? signed(v * 100, 1, "%") : "—"),
       },
-      legend: legendBase(t),
+      legend: legendBase(t, compact),
       xAxis: dateAxis(t, data.history.map((d) => d.date), { daily: true, gap: true, compact }),
       yAxis: {
         type: "value",
@@ -685,14 +737,6 @@ export function EriChart({
           barMaxWidth: 18,
           itemStyle: { color: t.bar },
           data: data.history.map((d) => ({ value: d.value, itemStyle: { color: d.value >= 0 ? t.pos : t.neg } })),
-        },
-        {
-          name: "4-week average",
-          type: "line",
-          data: data.history.map((d) => d.ma4w),
-          showSymbol: data.history.length < 15,
-          lineStyle: { width: 2, color: t.blue },
-          itemStyle: { color: t.blue },
           markLine: {
             silent: true,
             symbol: "none",
@@ -706,35 +750,57 @@ export function EriChart({
             ],
           },
         },
+        ...averageSeries,
       ],
     };
-  }, [compact, data.history, meta?.sectors, t, view]);
+  }, [compact, data.history, meta?.sectors, showArchive, showSectors, t]);
 
-  const eriText = signed(latest ? latest.value * 100 : null, 1, "%");
+  const net = showSectors ? data.sectorValue : latest?.value;
+  const eriText = signed(net != null ? net * 100 : null, 1, "%");
+  const source = showArchive ? (
+    <>
+      <a className="text-accent hover:underline" href="https://huggingface.co/datasets/OpenSourceAP/CrossSection" target="_blank" rel="noreferrer">
+        Open Source Asset Pricing
+      </a>
+      {" · Chen & Zimmermann (2022) · "}
+      <a className="text-accent hover:underline" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+      {" · Monthly totals calculated from AnalystRevision"}
+    </>
+  ) : showSectors && meta?.basketSize
+    ? `Nasdaq · ${meta.basketSize} of ${meta.universeSize ?? meta.basketSize} companies covered`
+    : data.importedCount && !showSectors
+      ? `${data.importedCount} imported ${data.importedCount === 1 ? "reading" : "readings"} · Nasdaq scans take precedence`
+      : "Nasdaq analyst consensus · Weekday scans";
 
   return (
     <ChartCard
       id="chart-eri"
-      title="Earnings revisions"
-      subtitle="Net 4-week EPS revisions, Citi methodology"
-      latest={[
-        ...(meta?.basketSize
+      title={showArchive ? "Forecast activity archive" : "Earnings revisions"}
+      subtitle={showArchive
+        ? "US stocks with a change in the mean annual EPS forecast from the previous month"
+        : "S&P 500 companies with net upgrades minus those with net downgrades over four weeks"}
+      latest={showArchive ? [
+        { label: "Stocks", value: archiveLatest.total.toLocaleString("en-US") },
+        { label: "Changed", value: `${activityShare(archiveLatest)}%` },
+      ] : [
+        ...(showSectors && meta?.basketSize
           ? [{ label: "Up / down / flat", value: `${meta.upCompanies} / ${meta.downCompanies} / ${meta.flatCompanies}` }]
           : []),
-        { label: "Index", value: eriText },
+        { label: "Net", value: eriText },
       ]}
       controls={
         <>
           <SegmentedToggle
             label="Earnings revision view"
             value={view}
-            onChange={setView}
+            onChange={(next) => { setView(next); setShowImport(false); }}
             options={[
               { id: "sectors", label: "By sector" },
               { id: "history", label: "Over time" },
+              { id: "archive", label: "Archive" },
             ]}
           />
-          <Button
+          {!showArchive && <Button
             className="!h-8 text-[13px]"
             aria-expanded={showImport}
             aria-controls={importId}
@@ -742,53 +808,39 @@ export function EriChart({
           >
             <Upload aria-hidden className="h-3.5 w-3.5" />
             Import CSV
-          </Button>
+          </Button>}
         </>
       }
-      source={
-        meta?.basketSize
-          ? `Consensus, ${meta.basketSize} companies (${meta.totalUpRevs} up / ${meta.totalDownRevs} down revs)`
-          : "Import an official Citi ERI CSV or sync feeds to load consensus data"
-      }
-      asOf={latest?.date ?? null}
-      isEmpty={!showImport && data.history.length === 0 && !hasSectors}
+      source={source}
+      asOf={showArchive ? archiveLatest.date : showSectors ? data.sectorDate : latest?.date ?? null}
+      isEmpty={!showImport && !hasData}
+      emptyText={showSectors
+        ? "Sector details appear after the first successful S&P 500 scan. Imported readings are under Over time."
+        : "No comparable S&P 500 readings in this range. Try Max or import history."}
     >
-      {showImport && (
-        <div id={importId} className="panel-inset mb-4 p-4">
-          <div className="flex items-center justify-between gap-3">
-            <label htmlFor={`${importId}-csv`} className="text-sm font-medium">
-              Citi ERI rows, one date,value per line
-            </label>
-            <IconButton label="Close import" onClick={() => setShowImport(false)}>
-              <X aria-hidden className="h-4 w-4" />
-            </IconButton>
-          </div>
-          <textarea
-            id={`${importId}-csv`}
-            name="csv"
-            aria-describedby={`${importId}-help`}
-            value={csvText}
-            onChange={(e) => setCsvText(e.target.value)}
-            rows={4}
-            placeholder={"2026-10-01,-0.08\n2026-11-01,0.04\n2026-12-01,0.12"}
-            className="field mt-2 font-mono placeholder:text-fg-3"
-          />
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3">
-            <p id={`${importId}-help`} role="status" className="text-[13px] text-fg-2">
-              {importStatus ?? "Decimals from −1 to 1, or percentages from −100 to 100."}
-            </p>
-            <Button variant="primary" disabled={importing} onClick={handleCsvImport}>
-              {importing ? "Importing…" : "Import rows"}
-            </Button>
-          </div>
-        </div>
-      )}
-      <EChartCanvas
+      {showImport && <EarningsImport
+        id={importId}
+        onClose={() => setShowImport(false)}
+        onImported={() => { setView("history"); onImported(); }}
+      />}
+      {hasData && <EChartCanvas
         option={option}
         onWidthChange={handleWidth}
-        heightClassName={expanded ? "h-[310px] sm:h-[400px]" : "h-[280px] sm:h-[320px]"}
-        label={`${view === "sectors" ? "Bar chart of net earnings revisions by sector" : "Chart of net earnings revisions over time"}. Latest index: ${eriText}.`}
-      />
+        heightClassName="h-[280px] sm:h-[320px]"
+        label={showArchive ? "Monthly share of US stocks with changed earnings forecasts, excluded from the score."
+          : `${showSectors ? "S&P 500 net earnings revisions by sector" : "Net earnings revisions over time"}. Latest ${eriText}.`}
+      />}
+      {showSectors && meta?.sectors && <SectorCoverage sectors={meta.sectors} />}
+      {showSectors && unavailable > 0 && !meta?.sectors?.some((s) => s.symbols) && (
+        <p className="text-[13px] text-fg-2">{unavailable} unavailable. Ticker details will appear after the next scan.</p>
+      )}
+      {view === "history" && latest && data.history.length === 1 && (
+        <p className="mt-2 text-[13px] text-fg-2">One comparable reading in this range. New scans and validated imports build the series.</p>
+      )}
+      {showArchive && <p className="mt-2 text-[13px] leading-relaxed text-fg-2">
+        <strong>Research only · {formatDate(archive[0].date)} – {formatDate(archiveLatest.date)}.</strong>{" "}
+        This broader sample counts changes in either direction, including fiscal year rollovers. It is excluded from the S&amp;P 500 score.
+      </p>}
     </ChartCard>
   );
 }
@@ -800,12 +852,10 @@ export function GlobalM2Chart({
   data,
   liveRealM2,
   theme,
-  expanded = false,
 }: {
   data: DashboardPayload["charts"]["globalM2"];
   liveRealM2: number | null;
   theme: ThemeName;
-  expanded?: boolean;
 }) {
   const [basis, setBasis] = useState<"real" | "nominal">("real");
   const [fxMode, setFxMode] = useState<"spot" | "const">("spot");
@@ -846,7 +896,7 @@ export function GlobalM2Chart({
           `;
         },
       },
-      legend: legendBase(t),
+      legend: legendBase(t, compact),
       dataZoom: zoomBase(t, compact),
       xAxis: dateAxis(t, data.map((d) => d.date), { gap: true, compact }),
       yAxis: [
@@ -940,7 +990,7 @@ export function GlobalM2Chart({
       <EChartCanvas
         option={option}
         onWidthChange={handleWidth}
-        heightClassName={expanded ? "h-[300px] sm:h-[400px]" : "h-[270px] sm:h-[320px]"}
+        heightClassName="h-[270px] sm:h-[320px]"
         label={`Chart of ${labelName} with its yearly change. Latest real M2: ${levelText}, ${yoyText} year over year.`}
       />
     </ChartCard>

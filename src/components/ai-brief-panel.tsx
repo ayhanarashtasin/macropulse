@@ -126,7 +126,7 @@ function PointList({ title, items, kind }: { title: string; items: string[]; kin
 export function BriefDetail({ brief }: { brief: AiBriefRecord }) {
   const p = brief.payload;
   return (
-    <div className="panel overflow-hidden">
+    <div className="panel @container overflow-hidden">
       <div className="grid grid-cols-1 gap-px bg-line md:grid-cols-2">
         <PointList title="Tailwinds" items={p.keyTailwinds} kind="tailwind" />
         <PointList title="Risks" items={p.keyRisks} kind="risk" />
@@ -135,14 +135,14 @@ export function BriefDetail({ brief }: { brief: AiBriefRecord }) {
         {p.pillarBreakdown.map((item) => (
           <li
             key={item.pillar}
-            className="grid gap-x-6 gap-y-3 px-5 py-4 sm:px-6 lg:grid-cols-[13.5rem_minmax(0,1fr)_minmax(0,19rem)]"
+            className="grid items-start gap-x-6 gap-y-3 px-5 py-4 sm:px-6 @4xl:grid-cols-[13.5rem_minmax(0,1fr)_minmax(0,19rem)]"
           >
-            <div className="flex items-start justify-between gap-3 lg:pr-2">
+            <div className="flex items-start justify-between gap-3 @4xl:pr-2">
               <h3 className="text-sm font-medium">{item.pillar}</h3>
               <Tag tone={PILLAR_TONE[item.status]}>{sentenceCase(item.status)}</Tag>
             </div>
             <p className="max-w-[68ch] text-sm leading-relaxed text-fg-2">{item.takeaway}</p>
-            <ul className="flex flex-wrap gap-1.5 lg:justify-end">
+            <ul className="flex flex-wrap gap-1.5 @4xl:justify-end">
               {item.citedMetrics.map((metric, i) => (
                 <li
                   key={i}

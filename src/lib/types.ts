@@ -32,6 +32,18 @@ export interface PillarScore {
   score: number; // 0-100
   status: "BULLISH" | "NEUTRAL" | "BEARISH";
   summary: string;
+  /** One line per input: its value and where that sits in its own history. Missing in older snapshots. */
+  history?: string[];
+}
+
+/** Where today's reading sits among all past readings of the same measure. */
+export interface HistoryRank {
+  rank: number; // 0 = lowest ever, 50 = typical, 100 = highest ever
+  from: string; // first reading, YYYY-MM-DD
+  years: number;
+  through?: string;
+  count?: number;
+  months?: number;
 }
 
 export interface MacroMetricsSnapshot {
@@ -57,6 +69,8 @@ export interface MacroMetricsSnapshot {
   eriMa4w: number | null;
   eriDate: string | null;
   eriSource: string;
+  eriWindowReadings?: number;
+  historicalWeight?: number;
   globalRealM2Trillions: number | null; // $T constant USD
   globalNominalM2Trillions: number | null; // $T
   globalRealM2YoY: number | null; // %
@@ -71,6 +85,16 @@ export interface MacroMetricsSnapshot {
   };
   circuitBreakerActive: boolean;
   circuitBreakerReason: string | null;
+  /** Missing in snapshots saved before scores used history. */
+  history?: {
+    hySpread: HistoryRank | null;
+    realYield10y: HistoryRank | null;
+    realM2YoY: HistoryRank | null;
+    realM2Ann3m: HistoryRank | null;
+    inflationGap: HistoryRank | null; // distance of core inflation from the Fed's 2% target
+    realPolicyRate: HistoryRank | null;
+    earningsRevisions: HistoryRank | null;
+  };
 }
 
 export interface RegimeSnapshot {
@@ -160,12 +184,4 @@ export interface LivePulse {
   };
   liveGlobalRealM2Trillions: number | null;
   liveGlobalNominalM2Trillions: number | null;
-  marketQuotes: {
-    tnx10y: { price: number | null; changePct: number | null };
-    hyg: { price: number | null; changePct: number | null };
-    tip: { price: number | null; changePct: number | null };
-    ief: { price: number | null; changePct: number | null };
-    vix: { price: number | null; changePct: number | null };
-    spx: { price: number | null; changePct: number | null };
-  };
 }

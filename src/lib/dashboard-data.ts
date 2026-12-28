@@ -8,12 +8,15 @@ import {
   getRecentSyncRuns,
 } from "@/db/store";
 import { ensureBootstrapped } from "@/lib/engine/pipeline";
-import type { SectorBreadth } from "@/lib/ingestors/eri";
+import { getEriReadings, type SectorBreadth } from "@/lib/ingestors/eri";
+import { HY_ARCHIVE } from "@/lib/ingestors/hy-history";
 import { getLivePulse } from "@/lib/ingestors/live-pulse";
+import type { TimeRangeKey } from "@/lib/time-range";
 import {
   computeRealPolicyRateSeries,
-  computeRollingAverage,
+  computeTrailingAverage,
   computeYoYFromIndex,
+  estimateRealYieldBeforeTips,
 } from "@/lib/transforms/inflation";
 import type {
   AiBriefRecord,
@@ -25,7 +28,7 @@ import type {
   SyncRun,
 } from "@/lib/types";
 
-export type TimeRangeKey = "6M" | "1Y" | "3Y" | "5Y" | "10Y" | "MAX";
+export type { TimeRangeKey } from "@/lib/time-range";
 
 export function cutoffDateForRange(range: TimeRangeKey): string {
   if (range === "MAX") return "1997-01-01";
@@ -53,6 +56,7 @@ export interface DashboardPayload {
   seriesMeta: SeriesMeta[];
   syncRuns: SyncRun[];
   charts: {
+    hyArchiveUrl: string | null;
     realYieldVsHy: Array<{
       date: string;
       realYield10y: number | null;
@@ -72,10 +76,14 @@ export interface DashboardPayload {
       realPolicyRate: number | null;
     }>;
     eri: {
-      history: Array<{ date: string; value: number; ma4w: number }>;
+      history: Array<{ date: string; value: number; ma4w: number | null }>;
+      sectorDate: string | null;
+      sectorValue: number | null;
+      importedCount: number;
       latestMeta: {
         revisionRatioEri?: number;
         basketSize?: number;
+        universeSize?: number;
         upCompanies?: number;
         downCompanies?: number;
         flatCompanies?: number;
@@ -134,7 +142,7 @@ export async function getDashboardPayload(range: TimeRangeKey = "10Y"): Promise<
     getRecentSyncRuns(12),
     getObservations("DFII10", since),
     getObservations("DGS10", since),
-    getObservations("BAMLH0A0HYM2", since),
+    getObservations(HY_ARCHIVE.series, since),
     getObservations("BAA10Y", since),
     getObservations("CPIAUCSL"),
     getObservations("CPILFESL"),
@@ -144,7 +152,7 @@ export async function getDashboardPayload(range: TimeRangeKey = "10Y"): Promise<
     getObservations("DFEDTAR", since),
     getObservations("DFEDTARU", since),
     getObservations("DFEDTARL", since),
-    getObservations("ERI_US"),
+    getEriReadings(),
     getObservations("GLOBAL_REAL_M2"),
     getObservations("GLOBAL_NOMINAL_M2"),
     getObservations("GLOBAL_REAL_M2_CONST_FX"),
@@ -168,29 +176,22 @@ export async function getDashboardPayload(range: TimeRangeKey = "10Y"): Promise<
   const cpiM = monthAvg(cpiYoY);
 
   // Chart 1: 10Y Real Yield + HY OAS + pre-2003 DGS10-CPI implied real yield + Moody's Baa spread (1997+)
-  // Downsample to weekly points on MAX so 30 years of daily data stays fast and crisp on mobile canvas.
+  // Keep each close on Max as well. Sampling every fifth date can hide one-day spikes
+  // and ICE month-end observations that fall outside the Treasury trading calendar.
   const ryMap = new Map(dfii10.map((p) => [p.obsDate, p.value]));
-  const dgsMap = new Map(dgs10.map((p) => [p.obsDate, p.value]));
+  const estRyMap = new Map(estimateRealYieldBeforeTips(dgs10, cpiYoY).map((p) => [p.date, p.value]));
   const hyMap = new Map(hyOas.map((p) => [p.obsDate, Math.round(p.value * 100)]));
+  const hasHyArchive = since <= HY_ARCHIVE.lastClose &&
+    seriesMeta.some((s) => s.id === HY_ARCHIVE.series && s.source === HY_ARCHIVE.source);
   const baaMap = new Map(baa10y.map((p) => [p.obsDate, Math.round(p.value * 100)]));
-  const rawC1Dates = Array.from(new Set([...ryMap.keys(), ...dgsMap.keys(), ...hyMap.keys(), ...baaMap.keys()])).sort();
-  const c1Dates =
-    range === "MAX"
-      ? rawC1Dates.filter((d, i) => i === rawC1Dates.length - 1 || i % 5 === 0)
-      : rawC1Dates;
+  const c1Dates = Array.from(new Set([...ryMap.keys(), ...dgs10.map((p) => p.obsDate), ...hyMap.keys(), ...baaMap.keys()])).sort();
 
   const realYieldVsHy = c1Dates.map((date) => {
     const exactRy = ryMap.has(date) ? Number(ryMap.get(date)!.toFixed(2)) : null;
-    let estRy: number | null = null;
-    if (exactRy == null && date < "2003-01-02") {
-      const nom = dgsMap.get(date);
-      const cpi = cpiM.get(date.slice(0, 7));
-      if (nom != null && cpi != null) estRy = Number((nom - cpi).toFixed(2));
-    }
     return {
       date,
       realYield10y: exactRy,
-      estRealYield10y: estRy,
+      estRealYield10y: exactRy == null ? (estRyMap.get(date) ?? null) : null,
       hySpreadBps: hyMap.get(date) ?? null,
       baaSpreadBps: baaMap.get(date) ?? null,
     };
@@ -231,18 +232,18 @@ export async function getDashboardPayload(range: TimeRangeKey = "10Y"): Promise<
     realPolicyRate: rpM.has(ym) ? Number(rpM.get(ym)!.toFixed(2)) : null,
   }));
 
-  // Chart 3: ERI history + 4W MA + sector breakdown metadata
-  const eriMa = computeRollingAverage(eriObs, 4);
-  const eriMaMap = new Map(eriMa.map((p) => [p.date, p.value]));
+  // Chart 3: S&P 500 earnings revisions, their 4-week average, and the latest sector breakdown
+  const eriMa = computeTrailingAverage(eriObs, 28);
+  const eriMaMap = new Map(eriMa.filter((p) => p.count > 1).map((p) => [p.date, p.value]));
   const eriHistory = eriObs
     .filter((p) => p.obsDate >= since)
     .map((p) => ({
       date: p.obsDate,
       value: Number(p.value.toFixed(4)),
-      ma4w: Number((eriMaMap.get(p.obsDate) ?? p.value).toFixed(4)),
+      ma4w: eriMaMap.get(p.obsDate) ?? null,
     }));
-  const latestEriMeta =
-    (eriObs[eriObs.length - 1]?.metadata as DashboardPayload["charts"]["eri"]["latestMeta"]) ?? null;
+  const sectorScan = eriObs.findLast((p) => Array.isArray(p.metadata?.sectors) && p.metadata.sectors.length);
+  const latestEriMeta = (sectorScan?.metadata as DashboardPayload["charts"]["eri"]["latestMeta"]) ?? null;
 
   // Chart 4: Global Real M2 (Real USD, Nominal USD, Constant-FX Real, YoY %)
   const m2YoY = computeYoYFromIndex(globalRealM2);
@@ -272,12 +273,17 @@ export async function getDashboardPayload(range: TimeRangeKey = "10Y"): Promise<
     livePulse,
     alertRules,
     alertEvents,
-    seriesMeta,
+    seriesMeta: seriesMeta.filter((s) => s.id !== "ERI_US_HISTORY" || s.latestObsDate),
     syncRuns,
     charts: {
+      hyArchiveUrl: hasHyArchive ? HY_ARCHIVE.url : null,
       realYieldVsHy,
       inflationVsFed,
-      eri: { history: eriHistory, latestMeta: latestEriMeta },
+      eri: {
+        history: eriHistory, latestMeta: latestEriMeta,
+        sectorDate: sectorScan?.obsDate ?? null, sectorValue: sectorScan?.value ?? null,
+        importedCount: eriObs.filter((p) => p.seriesId === "ERI_US_HISTORY" && p.obsDate >= since).length,
+      },
       globalM2,
     },
   };

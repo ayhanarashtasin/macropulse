@@ -74,7 +74,15 @@
   html {
     scrollbar-gutter: stable;
     scrollbar-color: var(--line-strong) transparent;
-    scroll-padding-top: 5rem;
+    /* Clear the sticky header and the fixed bottom menu */
+    scroll-padding-block: 5rem;
+  }
+
+  /* The bottom menu ends at lg */
+  @media (min-width: 1024px) {
+    html {
+      scroll-padding-bottom: 0;
+    }
   }
 
   html:has(dialog[open]) {
@@ -162,17 +170,6 @@
     display: none;
   }
 
-  /* Horizontal scroller that subtly fades at the right edge while content overflows */
-  .scroll-fade {
-    overflow-x: auto;
-    scrollbar-width: none;
-    mask-image: linear-gradient(to right, #000 calc(100% - 2rem), transparent);
-  }
-
-  .scroll-fade::-webkit-scrollbar {
-    display: none;
-  }
-
   .nav-drawer-dialog {
     position: fixed;
     inset: 0 auto 0 0;
@@ -196,12 +193,6 @@
 
   .nav-drawer-dialog[open] {
     animation: sidebar-slide-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-}
-
-@media (min-width: 1280px) {
-  .scroll-fade {
-    mask-image: none;
   }
 }
 

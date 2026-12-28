@@ -20,6 +20,9 @@ export const FRED_SERIES_IDS = [
   "DEXCHUS",
 ] as const;
 
+// Year-over-year rates need the index from 12 months earlier, so these load one extra year
+const PRICE_INDEX_IDS = new Set<string>(["CPIAUCSL", "CPILFESL", "PCEPILFE"]);
+
 export interface ParsedPoint {
   obsDate: string;
   value: number;
@@ -111,7 +114,10 @@ export async function syncAllFredSeries(
     await Promise.all(
       batch.map(async (seriesId) => {
         try {
-          const pts = await fetchFredSeries(seriesId, startDate);
+          const from = PRICE_INDEX_IDS.has(seriesId)
+            ? `${Number(startDate.slice(0, 4)) - 1}${startDate.slice(4)}`
+            : startDate;
+          const pts = await fetchFredSeries(seriesId, from);
           if (pts.length === 0) {
             throw new Error("Returned 0 valid observations");
           }

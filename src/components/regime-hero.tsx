@@ -1,7 +1,8 @@
 "use client";
 
-import { AlertTriangle, ArrowDownRight, ArrowUpRight, OctagonAlert } from "lucide-react";
-import type { DashboardPayload } from "@/lib/dashboard-data";
+import { Fragment } from "react";
+import { AlertTriangle, OctagonAlert } from "lucide-react";
+import { hasScoringHistory } from "@/lib/engine/regime-scorer";
 import type { AlertRule, LivePulse, RegimeSnapshot, RegimeVerdict } from "@/lib/types";
 import {
   ALERT_TONE,
@@ -51,58 +52,6 @@ export const FILL_CLASS: Record<Tone, string> = {
   accent: "bg-accent",
   neutral: "bg-fg-3",
 };
-
-// =============================================================================
-// Market tape (scrollable card strip, fits one row on wide desktop)
-// =============================================================================
-
-function deltaTone(delta: number, goodWhen?: "up" | "down"): Tone {
-  if (!goodWhen || delta === 0) return "neutral";
-  return delta > 0 === (goodWhen === "up") ? "pos" : "neg";
-}
-
-export function MarketTape({ livePulse }: { livePulse: LivePulse }) {
-  const q = livePulse.marketQuotes;
-  const fx = livePulse.fxRates;
-  const items: Array<{ label: string; value: string | null; delta?: number | null; goodWhen?: "up" | "down" }> = [
-    { label: "S&P 500", value: q.spx.price != null ? Math.round(q.spx.price).toLocaleString("en-US") : null, delta: q.spx.changePct, goodWhen: "up" },
-    { label: "VIX", value: q.vix.price?.toFixed(2) ?? null, delta: q.vix.changePct, goodWhen: "down" },
-    { label: "10Y nominal", value: q.tnx10y.price != null ? `${q.tnx10y.price.toFixed(2)}%` : null, delta: q.tnx10y.changePct },
-    { label: "HYG credit", value: q.hyg.price != null ? `$${q.hyg.price.toFixed(2)}` : null, delta: q.hyg.changePct, goodWhen: "up" },
-    { label: "TIP real bond", value: q.tip.price != null ? `$${q.tip.price.toFixed(2)}` : null, delta: q.tip.changePct, goodWhen: "up" },
-    { label: "EUR/USD", value: fx.EUR ? (1 / fx.EUR).toFixed(4) : null },
-    { label: "USD/JPY", value: fx.JPY?.toFixed(2) ?? null },
-    { label: "USD/CNY", value: fx.CNY?.toFixed(3) ?? null },
-  ];
-
-  return (
-    <section aria-label="Live market prices" className="panel overflow-hidden">
-      <div role="region" aria-label="Live quotes carousel" tabIndex={0} className="scroll-fade px-4 sm:px-5">
-        <dl className="flex w-max min-w-full items-center justify-between gap-6 py-3 pr-8 xl:pr-0">
-          {items.map((item) => {
-            const DeltaIcon = item.delta != null && item.delta !== 0 ? (item.delta > 0 ? ArrowUpRight : ArrowDownRight) : null;
-            return (
-              <div key={item.label} className="shrink-0">
-                <dt className="text-xs text-fg-3">{item.label}</dt>
-                <dd className="mt-0.5 flex items-center gap-1.5 font-mono text-[13px] font-medium text-fg">
-                  <span>{item.value ?? "—"}</span>
-                  {item.delta != null && (
-                    <span
-                      className={`inline-flex items-center text-xs font-normal ${TEXT_CLASS[deltaTone(item.delta, item.goodWhen)]}`}
-                    >
-                      {DeltaIcon && <DeltaIcon aria-hidden className="h-3 w-3" strokeWidth={2} />}
-                      {signed(item.delta, 2, "%")}
-                    </span>
-                  )}
-                </dd>
-              </div>
-            );
-          })}
-        </dl>
-      </div>
-    </section>
-  );
-}
 
 // =============================================================================
 // Active alerts
@@ -201,6 +150,53 @@ function ScoreScale({ score, verdict }: { score: number; verdict: RegimeVerdict 
   );
 }
 
+function ScoreHistory({ regime }: { regime: RegimeSnapshot }) {
+  const { history, historicalWeight, corePceYoY } = regime.metrics;
+  if (!history || historicalWeight == null) {
+    return <p className="mt-5 text-[13px] text-fg-2">The next score refresh will show the history used for each input.</p>;
+  }
+  const coverage = Number((historicalWeight * 100).toFixed(2));
+  const inputs = [
+    ["High-yield spread", history.hySpread],
+    ["10Y real yield", history.realYield10y],
+    ["Real M2 · 1 year", history.realM2YoY],
+    ["Real M2 · 3 months", history.realM2Ann3m],
+    ["S&P 500 revisions", history.earningsRevisions],
+    [corePceYoY != null ? "Core PCE gap" : "CPI gap", history.inflationGap],
+    ["Real Fed rate", history.realPolicyRate],
+  ] as const;
+  return (
+    <details className="mt-4 text-[13px] text-fg-2">
+      <summary className="cursor-pointer select-none rounded-sm leading-relaxed">
+        <span className="font-medium text-fg">{coverage}% of the score uses historical ranks</span>{" "}
+        <span className="ml-1 whitespace-nowrap text-accent">View inputs</span>
+      </summary>
+      <div className="panel-inset mt-3 space-y-3 p-3">
+        <p>Each rank compares the latest reading with its history since 1997 or the first available date. A score of 50 is typical.</p>
+        <p className="font-mono text-xs leading-5 text-fg" aria-label="Weighted score before any credit cap">
+          {regime.pillars.map((p) => `${p.score} × ${Math.round(p.weight * 100)}%`).join(" + ")}
+          {" = "}{Number(regime.pillars.reduce((sum, p) => sum + p.score * p.weight, 0).toFixed(2))}
+          {regime.metrics.circuitBreakerActive ? " before the credit cap" : " before rounding"}
+        </p>
+        <dl className="divide-y divide-line">
+          {inputs.map(([label, h]) => (
+            <div key={label} className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 py-2">
+              <dt className="font-medium text-fg">{label}</dt>
+              <dd className={hasScoringHistory(h) ? "text-fg-2" : "text-warn"}>
+                {h?.count ? `${h.count.toLocaleString("en-US")} ${h.count === 1 ? "reading" : "readings"} · ` : ""}
+                {hasScoringHistory(h) ? "Ranked" : h ? "Fixed scale" : "No data"}
+              </dd>
+              {h && <dd className="w-full font-mono text-xs text-fg-3">{h.from}{h.through && h.through !== h.from ? ` – ${h.through}` : ""}</dd>}
+            </div>
+          ))}
+        </dl>
+        <p>Ranking requires ten years of comparable data across at least 120 months. Shorter series use fixed thresholds.</p>
+        <p>The real yield before 2003 uses the Treasury yield minus CPI inflation. Rapid rate or credit moves can reduce the score.</p>
+      </div>
+    </details>
+  );
+}
+
 export function RegimePanel({ regime }: { regime: RegimeSnapshot | null }) {
   if (!regime) {
     return (
@@ -237,22 +233,21 @@ export function RegimePanel({ regime }: { regime: RegimeSnapshot | null }) {
         </p>
       )}
 
-      <ul className="mt-6 divide-y divide-line border-t border-line">
+      <ScoreHistory regime={regime} />
+
+      <ul className="mt-4 divide-y divide-line border-t border-line">
         {regime.pillars.map((pillar) => (
           <li
             key={pillar.key}
-            className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 py-3 last:pb-0 @lg:grid-cols-[minmax(0,1fr)_7.5rem_2.25rem_4.75rem]"
+            className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 py-3 last:pb-0 @lg:grid-cols-[minmax(0,1fr)_7.5rem_2.25rem_4.75rem] @lg:gap-y-1.5"
           >
-            <div className="min-w-0">
-              <p className="text-sm font-medium">
-                {pillar.label}
-                <span className="ml-2 font-mono text-[11px] font-normal text-fg-3">
-                  {Math.round(pillar.weight * 100)}%
-                </span>
-              </p>
-              <p className="text-[13px] leading-snug text-fg-3">{pillar.summary}</p>
-            </div>
-            <div className="order-last col-span-2 h-1.5 overflow-hidden rounded-full bg-line @lg:order-none @lg:col-span-1">
+            <p className="min-w-0 text-sm font-medium">
+              {pillar.label}
+              <span className="ml-2 font-mono text-[11px] font-normal text-fg-3">
+                {Math.round(pillar.weight * 100)}%
+              </span>
+            </p>
+            <div className="order-last col-span-full h-1.5 overflow-hidden rounded-full bg-line @lg:order-none @lg:col-span-1">
               <div
                 className={`h-full rounded-full ${FILL_CLASS[PILLAR_TONE[pillar.status]]}`}
                 style={{ width: `${pillar.score}%` }}
@@ -263,6 +258,11 @@ export function RegimePanel({ regime }: { regime: RegimeSnapshot | null }) {
               <span className="flex justify-end">
                 <Tag tone={PILLAR_TONE[pillar.status]}>{sentenceCase(pillar.status)}</Tag>
               </span>
+            </div>
+            <div className="col-span-full space-y-1 text-pretty text-[13px] leading-snug text-fg-3">
+              {(pillar.history?.length ? pillar.history : [pillar.summary]).map((line) => (
+                <p key={line}>{line}</p>
+              ))}
             </div>
           </li>
         ))}
@@ -298,7 +298,7 @@ function Reading({
           <button
             type="button"
             onClick={onInspect}
-            className="text-xs font-medium text-accent transition-opacity hover:opacity-80"
+            className="control -my-3 -mr-2 inline-flex items-center px-2 text-xs font-medium text-accent transition-opacity hover:opacity-80"
           >
             Chart
           </button>
@@ -307,8 +307,17 @@ function Reading({
       <p className={`mt-1.5 font-mono text-2xl font-semibold tracking-tight sm:text-[28px] ${tone ? TEXT_CLASS[tone] : ""}`}>
         {value}
       </p>
-      <p className="mt-1 font-mono text-[11px] text-fg-3">{asOf ? `As of ${asOf}` : "Awaiting data"}</p>
-      <dl className="mt-4 space-y-1.5 border-t border-line pt-3 text-[13px]">
+      <p className="mt-1 mb-4 font-mono text-[11px] text-fg-3">
+        {asOf
+          ? `As of ${asOf}`.split(" · ").map((part, i, parts) => (
+              <Fragment key={part}>
+                {i > 0 && " "}
+                <span className="whitespace-nowrap">{i < parts.length - 1 ? `${part} ·` : part}</span>
+              </Fragment>
+            ))
+          : "Awaiting data"}
+      </p>
+      <dl className="mt-auto space-y-1.5 border-t border-line pt-3 text-[13px]">
         {rows.map(([k, v]) => (
           <div key={k} className="flex justify-between gap-3">
             <dt className="text-fg-3">{k}</dt>
@@ -323,23 +332,20 @@ function Reading({
 export function KeyReadings({
   regime,
   livePulse,
-  eriMeta,
   onOpenChart,
 }: {
   regime: RegimeSnapshot | null;
   livePulse: LivePulse;
-  eriMeta: DashboardPayload["charts"]["eri"]["latestMeta"];
   onOpenChart?: (chartId: string) => void;
 }) {
   const m = regime?.metrics;
   const pct = (v: number | null | undefined) => (v != null ? `${v.toFixed(2)}%` : "—");
-  const eriPct = (v: number | null | undefined) => signed(v != null ? v * 100 : null, 1, "%");
   const liveM2 = livePulse.liveGlobalRealM2Trillions;
   const realM2 = liveM2 ?? m?.globalRealM2Trillions;
 
   return (
     <section aria-label="Key readings" className="panel overflow-hidden">
-      <div className="grid grid-cols-1 gap-px bg-line sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-px bg-line md:grid-cols-3">
         <Reading
           label="10-year real yield"
           asOf={m?.realYield10yDate}
@@ -360,18 +366,6 @@ export function KeyReadings({
             ["Core PCE", pct(m?.corePceYoY)],
             ["Fed funds rate", pct(m?.fedFundsRate)],
             ["Real policy rate", signed(m?.realPolicyRate, 2, "%")],
-          ]}
-        />
-        <Reading
-          label="Earnings revision index"
-          asOf={m?.eriDate}
-          value={eriPct(m?.eriLatest)}
-          tone={m?.eriLatest == null || m.eriLatest === 0 ? undefined : m.eriLatest > 0 ? "pos" : "neg"}
-          onInspect={onOpenChart ? () => onOpenChart("chart-eri") : undefined}
-          rows={[
-            ["4-week average", eriPct(m?.eriMa4w)],
-            ["Revised up", eriMeta?.upCompanies?.toString() ?? "—"],
-            ["Revised down", eriMeta?.downCompanies?.toString() ?? "—"],
           ]}
         />
         <Reading

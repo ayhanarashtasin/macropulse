@@ -4,21 +4,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   Bell,
-  Columns2,
   Database,
   FileText,
   LayoutDashboard,
-  LineChart,
   Menu,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
-  Rows2,
   Sun,
   X,
 } from "lucide-react";
-import type { DashboardPayload, TimeRangeKey } from "@/lib/dashboard-data";
+import type { DashboardPayload } from "@/lib/dashboard-data";
+import { parseTimeRange, TIME_RANGES, type TimeRangeKey } from "@/lib/time-range";
 import { BriefDetail, BriefSummary } from "@/components/ai-brief-panel";
 import { SystemView } from "@/components/alerts-drawer";
 import {
@@ -31,7 +29,6 @@ import {
   ActiveAlerts,
   FILL_CLASS,
   KeyReadings,
-  MarketTape,
   RegimePanel,
   SCORE_BANDS,
   VERDICT_COPY,
@@ -49,25 +46,12 @@ import { UpdateNotice, UpdatesButton, useDataUpdates } from "@/components/update
 // Set to true to bring back the alert rules, history, and alert bar.
 const SHOW_ALERTS = false;
 
-type ViewId = "overview" | "charts" | "analysis" | "feeds";
-
-const TIME_RANGES: TimeRangeKey[] = ["6M", "1Y", "3Y", "5Y", "10Y", "MAX"];
-
-const CHART_LINKS = [
-  { id: "chart-real-yield", label: "Real yield & HY" },
-  { id: "chart-inflation", label: "Inflation & Fed" },
-  { id: "chart-eri", label: "Earnings revisions" },
-  { id: "chart-m2", label: "Global real M2" },
-] as const;
+type ViewId = "overview" | "analysis" | "feeds";
 
 const VIEW_META: Record<ViewId, { title: string; description: string }> = {
   overview: {
     title: "Overview",
-    description: "Live macro regime score, market pulse, and four core charts",
-  },
-  charts: {
-    title: "Charts",
-    description: "Interactive historical overlays across rates, credit, earnings, and liquidity",
+    description: "Macro regime score, key readings, and core macro charts",
   },
   analysis: {
     title: "Analysis",
@@ -85,10 +69,9 @@ const SIDEBAR_STORAGE_KEY = "macropulse-sidebar-collapsed";
 
 function parseHash(hash: string): { view: ViewId; anchor: string | null } {
   const clean = hash.replace(/^#/, "");
-  if (clean.startsWith("chart-")) return { view: "charts", anchor: clean };
-  if (clean === "charts" || clean === "analysis" || clean === "feeds" || clean === "overview") {
-    return { view: clean, anchor: null };
-  }
+  // The charts are part of Overview, so chart links and older #charts links open there
+  if (clean === "charts" || clean.startsWith("chart-")) return { view: "overview", anchor: clean };
+  if (clean === "analysis" || clean === "feeds") return { view: clean, anchor: null };
   return { view: "overview", anchor: null };
 }
 
@@ -96,7 +79,6 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
   const [data, setData] = useState<DashboardPayload>(initialData);
   const [range, setRange] = useState<TimeRangeKey>(initialData.range);
   const [activeView, setActiveView] = useState<ViewId>("overview");
-  const [chartLayout, setChartLayout] = useState<"grid" | "stack">("grid");
   const [collapsed, setCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -206,9 +188,23 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
   }, []);
 
   const handleRangeChange = (nextRange: TimeRangeKey) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set("range", nextRange);
+    window.history.replaceState(window.history.state, "", url);
     setRange(nextRange);
     void fetchDashboard(nextRange);
   };
+
+  useEffect(() => {
+    const restoreRange = () => {
+      const next = parseTimeRange(new URLSearchParams(window.location.search).get("range"));
+      if (next === range) return;
+      setRange(next);
+      void fetchDashboard(next);
+    };
+    window.addEventListener("popstate", restoreRange);
+    return () => window.removeEventListener("popstate", restoreRange);
+  }, [fetchDashboard, range]);
 
   // Continuous 60-second live pulse polling
   useEffect(() => {
@@ -238,7 +234,7 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
   const healthyFeeds = data.seriesMeta.filter((s) => s.status === "ok").length;
   const totalFeeds = data.seriesMeta.length;
   const allFeedsOk = healthyFeeds === totalFeeds && totalFeeds > 0;
-  const hasRangeBar = activeView === "overview" || activeView === "charts";
+  const hasRangeBar = activeView === "overview";
 
   const navItems: Array<{
     id: ViewId;
@@ -248,7 +244,6 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
     badge?: number;
   }> = [
     { id: "overview", label: "Overview", shortLabel: "Overview", icon: LayoutDashboard },
-    { id: "charts", label: "Charts", shortLabel: "Charts", icon: LineChart },
     { id: "analysis", label: "Analysis", shortLabel: "Analysis", icon: FileText },
     {
       id: "feeds",
@@ -277,7 +272,7 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
               e.preventDefault();
               navigate("overview");
             }}
-            className="flex min-w-0 items-center gap-2.5 rounded-md focus-visible:outline-2"
+            className="control flex min-w-0 items-center gap-2.5 rounded-md focus-visible:outline-2"
             title={compact ? "MacroPulse" : undefined}
           >
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-raised ring-1 ring-line-strong/60">
@@ -351,26 +346,6 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
                       </span>
                     )}
                   </a>
-
-                  {/* Nested chart jump links when expanded */}
-                  {item.id === "charts" && !compact && (
-                    <ul className="mt-1 ml-5 space-y-0.5 border-l border-line pl-3">
-                      {CHART_LINKS.map((link) => (
-                        <li key={link.id}>
-                          <a
-                            href={`#${link.id}`}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              navigate("charts", link.id);
-                            }}
-                            className="control flex h-8 items-center rounded-md px-2 text-[13px] text-fg-3 transition-colors hover:bg-raised hover:text-fg"
-                          >
-                            <span className="truncate">{link.label}</span>
-                          </a>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
                 </li>
               );
             })}
@@ -515,7 +490,7 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
                   e.preventDefault();
                   navigate("overview");
                 }}
-                className="flex min-w-0 items-center gap-2 rounded-md px-1"
+                className="control flex min-w-0 items-center gap-2 rounded-md px-1"
               >
                 <Activity aria-hidden className="h-4 w-4 shrink-0 text-accent" strokeWidth={2.2} />
                 <span className="truncate text-[15px] font-semibold tracking-tight">
@@ -548,38 +523,6 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
                 onChange={handleRangeChange}
                 options={TIME_RANGES.map((r) => ({ id: r, label: r === "MAX" ? "Max" : r }))}
               />
-            )}
-            {activeView === "charts" && (
-              <div
-                role="group"
-                aria-label="Chart layout"
-                className="inline-flex rounded-lg border border-line bg-surface p-0.5"
-              >
-                <button
-                  type="button"
-                  aria-label="Grid layout"
-                  aria-pressed={chartLayout === "grid"}
-                  onClick={() => setChartLayout("grid")}
-                  title="2-column grid"
-                  className={`flex h-7 w-8 items-center justify-center rounded-md transition-colors ${
-                    chartLayout === "grid" ? "bg-raised text-fg" : "text-fg-3 hover:text-fg"
-                  }`}
-                >
-                  <Columns2 aria-hidden className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Focused single-column layout"
-                  aria-pressed={chartLayout === "stack"}
-                  onClick={() => setChartLayout("stack")}
-                  title="Focused full-width"
-                  className={`flex h-7 w-8 items-center justify-center rounded-md transition-colors ${
-                    chartLayout === "stack" ? "bg-raised text-fg" : "text-fg-3 hover:text-fg"
-                  }`}
-                >
-                  <Rows2 aria-hidden className="h-4 w-4" />
-                </button>
-              </div>
             )}
             <IconButton label="Refresh data" onClick={() => void fetchDashboard(range)} disabled={loading}>
               <RefreshCw aria-hidden className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
@@ -628,8 +571,6 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
           {/* VIEW 1: OVERVIEW */}
           {activeView === "overview" && (
             <div className="flex flex-col gap-5">
-              <MarketTape livePulse={data.livePulse} />
-
               {SHOW_ALERTS && (
                 <ActiveAlerts
                   alertRules={data.alertRules}
@@ -653,23 +594,13 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
               <KeyReadings
                 regime={data.regime}
                 livePulse={data.livePulse}
-                eriMeta={data.charts.eri.latestMeta}
-                onOpenChart={(id) => navigate("charts", id)}
+                onOpenChart={(id) => navigate("overview", id)}
               />
 
-              <section aria-labelledby="overview-charts-heading">
-                <div className="mb-3 flex items-center justify-between gap-3">
-                  <h2 id="overview-charts-heading" className="text-base font-semibold tracking-tight">
-                    Core macro charts
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => navigate("charts")}
-                    className="control text-sm font-medium text-accent transition-opacity hover:opacity-80"
-                  >
-                    Open workspace
-                  </button>
-                </div>
+              <section id="charts" aria-labelledby="overview-charts-heading">
+                <h2 id="overview-charts-heading" className="mb-3 text-base font-semibold tracking-tight">
+                  Core macro charts
+                </h2>
 
                 <div
                   aria-busy={loading}
@@ -677,7 +608,7 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
                     loading ? "opacity-60" : ""
                   }`}
                 >
-                  <RealYieldHyChart data={data.charts.realYieldVsHy} theme={theme} />
+                  <RealYieldHyChart data={data.charts.realYieldVsHy} archiveUrl={data.charts.hyArchiveUrl} theme={theme} />
                   <InflationFedChart data={data.charts.inflationVsFed} theme={theme} />
                   <EriChart
                     data={data.charts.eri}
@@ -703,56 +634,7 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
             </div>
           )}
 
-          {/* VIEW 2: CHARTS WORKSPACE */}
-          {activeView === "charts" && (
-            <div className="flex flex-col gap-4">
-              {/* Quick-jump pills for mobile & tablet */}
-              <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1 lg:hidden">
-                {CHART_LINKS.map((link) => (
-                  <button
-                    key={link.id}
-                    type="button"
-                    onClick={() => document.getElementById(link.id)?.scrollIntoView({ behavior: "smooth" })}
-                    className="control shrink-0 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
-                  >
-                    {link.label}
-                  </button>
-                ))}
-              </div>
-
-              <div
-                aria-busy={loading}
-                className={`grid grid-cols-1 gap-5 transition-opacity ${
-                  chartLayout === "grid" ? "xl:grid-cols-2" : ""
-                } ${loading ? "opacity-60" : ""}`}
-              >
-                <RealYieldHyChart
-                  data={data.charts.realYieldVsHy}
-                  theme={theme}
-                  expanded={chartLayout === "stack"}
-                />
-                <InflationFedChart
-                  data={data.charts.inflationVsFed}
-                  theme={theme}
-                  expanded={chartLayout === "stack"}
-                />
-                <EriChart
-                  data={data.charts.eri}
-                  theme={theme}
-                  expanded={chartLayout === "stack"}
-                  onImported={() => void fetchDashboard(range)}
-                />
-                <GlobalM2Chart
-                  data={data.charts.globalM2}
-                  liveRealM2={data.livePulse.liveGlobalRealM2Trillions}
-                  theme={theme}
-                  expanded={chartLayout === "stack"}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* VIEW 3: ANALYSIS WORKSPACE */}
+          {/* VIEW 2: ANALYSIS WORKSPACE */}
           {activeView === "analysis" && (
             <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_24rem]">
               <div className="flex min-w-0 flex-col gap-5">
@@ -771,7 +653,7 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
             </div>
           )}
 
-          {/* VIEW 4: DATA FEEDS & TELEMETRY */}
+          {/* VIEW 3: DATA FEEDS & TELEMETRY */}
           {activeView === "feeds" && (
             <SystemView
               showAlerts={SHOW_ALERTS}
@@ -796,7 +678,7 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
               <button
                 type="button"
                 onClick={() => navigate("feeds")}
-                className="shrink-0 self-start font-medium text-fg-2 underline decoration-line-strong underline-offset-4 transition-colors hover:text-fg sm:self-auto"
+                className="control shrink-0 self-start font-medium text-fg-2 underline decoration-line-strong underline-offset-4 transition-colors hover:text-fg sm:self-auto"
               >
                 Feed health ({healthyFeeds}/{totalFeeds})
               </button>
@@ -805,12 +687,12 @@ export function DashboardShell({ initialData }: { initialData: DashboardPayload 
         </main>
       </div>
 
-      {/* Mobile / tablet fixed bottom navigation bar (4 top-level tabs) */}
+      {/* Mobile / tablet fixed bottom navigation bar (3 top-level tabs) */}
       <nav
         aria-label="Mobile navigation"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-sidebar/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-sm lg:hidden"
       >
-        <ul className="grid grid-cols-4">
+        <ul className="grid grid-cols-3">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeView === item.id;

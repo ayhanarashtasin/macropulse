@@ -156,6 +156,11 @@ export function buildGlobalRealM2Series(inputs: GlobalM2Inputs): GlobalM2Result 
   if (cnKeys.length > 0) startMonths.push(cnKeys[0]);
   if (jpKeys.length > 0) startMonths.push(jpKeys[0]);
   if (ukKeys.length > 0) startMonths.push(ukKeys[0]);
+  // Wait for real exchange rates too (EUR/USD starts in 1999) instead of converting old months at today's rate
+  if (ezKeys.length > 0 && eurKeys.length > 0) startMonths.push(eurKeys[0]);
+  if (cnKeys.length > 0 && cnyKeys.length > 0) startMonths.push(cnyKeys[0]);
+  if (jpKeys.length > 0 && jpyKeys.length > 0) startMonths.push(jpyKeys[0]);
+  if (ukKeys.length > 0 && gbpKeys.length > 0) startMonths.push(gbpKeys[0]);
   const earliestCommon = startMonths.sort()[startMonths.length - 1];
 
   const points: GlobalM2Point[] = [];

@@ -156,7 +156,7 @@ export function SegmentedToggle<T extends string>({
             type="button"
             aria-pressed={active}
             onClick={() => onChange(opt.id)}
-            className={`control h-7 shrink-0 whitespace-nowrap rounded-md px-2.5 text-xs font-medium transition-colors sm:px-3 sm:text-[13px] ${
+            className={`control control-square h-7 shrink-0 whitespace-nowrap rounded-md px-2.5 text-xs font-medium transition-colors sm:px-3 sm:text-[13px] ${
               active ? "bg-surface text-fg ring-1 ring-line-strong/60" : "text-fg-3 hover:text-fg"
             }`}
           >
